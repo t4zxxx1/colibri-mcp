@@ -10,7 +10,7 @@
 <a href="https://modelcontextprotocol.io"><img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-34d399?style=for-the-badge&labelColor=0d1117"/></a>
 <img alt="Token Jev" src="https://img.shields.io/badge/token%20Jev-0-f59e0b?style=for-the-badge&labelColor=0d1117"/>
 <a href="https://github.com/t4zxxx1/colibri-mcp/stargazers"><img alt="Stelle" src="https://img.shields.io/github/stars/t4zxxx1/colibri-mcp?style=for-the-badge&color=f472b6&labelColor=0d1117"/></a>
-<a href="https://www.paypal.com/donate/?business=cavacarlo%40hotmail.it&currency_code=EUR&item_name=Colibri+MCP"><img alt="Offrimi un caffè" src="https://img.shields.io/badge/Offrimi%20un%20caff%C3%A8-PayPal-FFDD00?style=for-the-badge&logo=paypal&logoColor=black&labelColor=0d1117"/></a>
+<a href="https://github.com/sponsors/t4zxxx1"><img alt="Sponsorizza su GitHub" src="https://img.shields.io/badge/Sponsorizza-GitHub-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=0d1117"/></a>
 </p>
 
 <p>
@@ -475,9 +475,9 @@ Nuova versione: aggiorna `version` in `package.json`, `extension/manifest.json`,
 
 Se ti fa risparmiare token, **⭐ lascia una stella** — è il modo migliore per farlo conoscere. Idee, bug e siti da supportare: [apri una issue](https://github.com/t4zxxx1/colibri-mcp/issues). Fatto con cura in Italia da **[@t4zxxx1](https://github.com/t4zxxx1)** · Roca Software.
 
-☕ **Offrimi un caffè** — se Colibri ti è utile, puoi sostenerne lo sviluppo con una donazione PayPal:
+Se Colibri ti è utile, puoi sostenerne lo sviluppo tramite GitHub Sponsors:
 
-<a href="https://www.paypal.com/donate/?business=cavacarlo%40hotmail.it&currency_code=EUR&item_name=Colibri+MCP"><img alt="Offrimi un caffè con PayPal" src="https://img.shields.io/badge/Offrimi%20un%20caff%C3%A8-PayPal-FFDD00?style=for-the-badge&logo=paypal&logoColor=black&labelColor=0d1117"/></a>
+<a href="https://github.com/sponsors/t4zxxx1"><img alt="Sponsorizza su GitHub" src="https://img.shields.io/badge/Sponsorizza-GitHub-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=0d1117"/></a>
 
 ## Licenza
 
