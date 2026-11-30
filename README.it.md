@@ -5,12 +5,16 @@
 <h3>🐦 Il browser colibrì per agenti AI — piccolo, veloce, preciso.<br/>Stessi compiti. <b>89× meno token</b> degli screenshot, <b>11× meno</b> di Playwright MCP.</h3>
 
 <p>
+<b>Ti piace Colibrì? Aiutalo a continuare a volare.</b><br/>
+<a href="https://github.com/sponsors/t4zxxx1"><img alt="Sponsorizza Colibrì su GitHub" src="https://img.shields.io/badge/Sostieni%20Colibr%C3%AC-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white"/></a>
+</p>
+
+<p>
 <a href="https://github.com/t4zxxx1/colibri-mcp/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/t4zxxx1/colibri-mcp?style=for-the-badge&color=22d3ee&labelColor=0d1117"/></a>
 <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/licenza-MIT-a78bfa?style=for-the-badge&labelColor=0d1117"/></a>
 <a href="https://modelcontextprotocol.io"><img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-34d399?style=for-the-badge&labelColor=0d1117"/></a>
 <img alt="Token Jev" src="https://img.shields.io/badge/token%20Jev-0-f59e0b?style=for-the-badge&labelColor=0d1117"/>
 <a href="https://github.com/t4zxxx1/colibri-mcp/stargazers"><img alt="Stelle" src="https://img.shields.io/github/stars/t4zxxx1/colibri-mcp?style=for-the-badge&color=f472b6&labelColor=0d1117"/></a>
-<a href="https://github.com/sponsors/t4zxxx1"><img alt="Sponsorizza su GitHub" src="https://img.shields.io/badge/Sponsorizza-GitHub-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=0d1117"/></a>
 </p>
 
 <p>
