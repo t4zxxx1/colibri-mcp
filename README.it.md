@@ -19,6 +19,7 @@ Stesso compito, misurato: <b>83× meno token</b> degli screenshot · <b>11× men
 <a href="https://modelcontextprotocol.io"><img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-34d399?style=for-the-badge&labelColor=0d1117"/></a>
 <a href="docs/benchmark.md"><img alt="Benchmark" src="https://img.shields.io/badge/benchmark-11_metodi-f59e0b?style=for-the-badge&labelColor=0d1117"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/stargazers"><img alt="Stelle" src="https://img.shields.io/github/stars/t4zxxx1/colibri-mcp?style=for-the-badge&color=f472b6&labelColor=0d1117"/></a>
+<a href="https://glama.ai/mcp/servers/t4zxxx1/colibri-mcp"><img alt="Colibri MCP server on Glama" src="https://glama.ai/mcp/servers/t4zxxx1/colibri-mcp/badges/score.svg" height="28"/></a>
 </p>
 
 <p>
