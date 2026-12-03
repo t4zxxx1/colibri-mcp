@@ -1,0 +1,69 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.t4zxxx1/colibri-mcp",
+  "description": "Drive Chrome from any AI agent: pages as compact text, not screenshots, plus a local form engine.",
+  "repository": {
+    "url": "https://github.com/t4zxxx1/colibri-mcp",
+    "source": "github",
+    "id": "1438517183"
+  },
+  "version": "0.5.12",
+  "packages": [
+    {
+      "registryType": "npm",
+      "identifier": "@t4zxxx1/colibri-mcp",
+      "version": "0.5.12",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "CB_MODE",
+          "description": "launch (own browser), attach (your open Chrome, logins kept) or cdp (real Chrome on port 9222)",
+          "isRequired": false,
+          "format": "string",
+          "default": "launch",
+          "choices": [
+            "launch",
+            "attach",
+            "cdp"
+          ]
+        },
+        {
+          "name": "CB_HEADLESS",
+          "description": "Run the browser invisibly",
+          "isRequired": false,
+          "format": "boolean",
+          "default": "false"
+        },
+        {
+          "name": "CB_TOOLS",
+          "description": "Tool profile: all, lite, read, or a comma-separated list",
+          "isRequired": false,
+          "format": "string",
+          "default": "all"
+        },
+        {
+          "name": "CB_ALLOWED_DOMAINS",
+          "description": "Comma-separated allow-list of domains",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "CB_PROFILE_DIR",
+          "description": "Browser profile folder (logins and cookies)",
+          "isRequired": false,
+          "format": "string"
+        },
+        {
+          "name": "CB_CHROME_PATH",
+          "description": "Path to Chrome/Edge, only if not found automatically",
+          "isRequired": false,
+          "format": "string"
+        }
+      ]
+    }
+  ],
+  "title": "Colibri",
+  "websiteUrl": "https://github.com/t4zxxx1/colibri-mcp"
+}
