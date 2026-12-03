@@ -13,6 +13,7 @@ Same task, measured: <b>83× fewer tokens</b> than screenshots · <b>11× fewer<
 </p>
 
 <p>
+<a href="https://www.npmjs.com/package/@t4zxxx1/colibri-mcp"><img alt="npm" src="https://img.shields.io/npm/v/@t4zxxx1/colibri-mcp?style=for-the-badge&logo=npm&color=cb3837&labelColor=0d1117"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/t4zxxx1/colibri-mcp?style=for-the-badge&color=22d3ee&labelColor=0d1117"/></a>
 <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-a78bfa?style=for-the-badge&labelColor=0d1117"/></a>
 <a href="https://modelcontextprotocol.io"><img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-34d399?style=for-the-badge&labelColor=0d1117"/></a>
@@ -21,8 +22,8 @@ Same task, measured: <b>83× fewer tokens</b> than screenshots · <b>11× fewer<
 </p>
 
 <p>
-<a href="https://insiders.vscode.dev/redirect/mcp/install?name=colibri&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22github%3At4zxxx1%2Fcolibri-mcp%22%5D%7D"><img alt="Install in VS Code" src="https://img.shields.io/badge/VS_Code-Install-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white"/></a>
-<a href="https://cursor.com/en/install-mcp?name=colibri&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImdpdGh1Yjp0NHp4eHgxL2NvbGlicmktbWNwIl19"><img alt="Install in Cursor" src="https://img.shields.io/badge/Cursor-Install-000000?style=flat-square&logo=cursor&logoColor=white"/></a>
+<a href="https://insiders.vscode.dev/redirect/mcp/install?name=colibri&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22%40t4zxxx1%2Fcolibri-mcp%22%5D%7D"><img alt="Install in VS Code" src="https://img.shields.io/badge/VS_Code-Install-0098FF?style=flat-square&logo=visualstudiocode&logoColor=white"/></a>
+<a href="https://cursor.com/en/install-mcp?name=colibri&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsIkB0NHp4eHgxL2NvbGlicmktbWNwIl19"><img alt="Install in Cursor" src="https://img.shields.io/badge/Cursor-Install-000000?style=flat-square&logo=cursor&logoColor=white"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/releases/latest/download/colibri.mcpb"><img alt="Claude Desktop" src="https://img.shields.io/badge/Claude_Desktop-.mcpb-D97757?style=flat-square&logo=anthropic&logoColor=white"/></a>
 <a href="#install"><img alt="Claude Code" src="https://img.shields.io/badge/Claude_Code-1_line-D97757?style=flat-square&logo=anthropic&logoColor=white"/></a>
 <a href="#install"><img alt="OpenAI Codex" src="https://img.shields.io/badge/Codex-1_line-412991?style=flat-square"/></a>
@@ -35,7 +36,7 @@ Same task, measured: <b>83× fewer tokens</b> than screenshots · <b>11× fewer<
 </div>
 
 ```bash
-claude mcp add colibri -- npx -y github:t4zxxx1/colibri-mcp     # or: codex / copilot / gemini mcp add …
+claude mcp add colibri -- npx -y @t4zxxx1/colibri-mcp     # or: codex / copilot / gemini mcp add …
 ```
 
 <div align="center">
@@ -82,11 +83,11 @@ You only need **Node.js ≥ 18** and **Chrome or Edge**. `npx` fetches Colibri f
 
 | Your agent | Install |
 |---|---|
-| **Claude Code** | `claude mcp add colibri -- npx -y github:t4zxxx1/colibri-mcp` |
-| **OpenAI Codex** (CLI + IDE extension) | `codex mcp add colibri -- npx -y github:t4zxxx1/colibri-mcp` |
-| **GitHub Copilot CLI** | `copilot mcp add colibri -- npx -y github:t4zxxx1/colibri-mcp` |
+| **Claude Code** | `claude mcp add colibri -- npx -y @t4zxxx1/colibri-mcp` |
+| **OpenAI Codex** (CLI + IDE extension) | `codex mcp add colibri -- npx -y @t4zxxx1/colibri-mcp` |
+| **GitHub Copilot CLI** | `copilot mcp add colibri -- npx -y @t4zxxx1/colibri-mcp` |
 | **GitHub Copilot in VS Code** | [**one click**](https://insiders.vscode.dev/redirect/mcp/install?name=colibri&config=%7B%22command%22%3A%22npx%22%2C%22args%22%3A%5B%22-y%22%2C%22github%3At4zxxx1%2Fcolibri-mcp%22%5D%7D) · or `code --add-mcp …` — [all the ways](#vs-code) |
-| **Gemini CLI** | `gemini mcp add -s user colibri npx -y github:t4zxxx1/colibri-mcp` |
+| **Gemini CLI** | `gemini mcp add -s user colibri npx -y @t4zxxx1/colibri-mcp` |
 | **Claude Desktop** | download [**colibri.mcpb**](https://github.com/t4zxxx1/colibri-mcp/releases/latest/download/colibri.mcpb) → double-click |
 | **Cursor** | [**one click**](https://cursor.com/en/install-mcp?name=colibri&config=eyJjb21tYW5kIjoibnB4IiwiYXJncyI6WyIteSIsImdpdGh1Yjp0NHp4eHgxL2NvbGlicmktbWNwIl19) |
 | **Cline** (VS Code) | paste the JSON in *MCP Servers → Configure* — [step by step](#vs-code) |
@@ -108,18 +109,18 @@ Pick **one** of these:
 
    ```bash
    # macOS / Linux
-   code --add-mcp '{"name":"colibri","command":"npx","args":["-y","github:t4zxxx1/colibri-mcp"]}'
+   code --add-mcp '{"name":"colibri","command":"npx","args":["-y","@t4zxxx1/colibri-mcp"]}'
    ```
    ```powershell
    # Windows PowerShell
-   code --add-mcp '{\"name\":\"colibri\",\"command\":\"npx\",\"args\":[\"-y\",\"github:t4zxxx1/colibri-mcp\"]}'
+   code --add-mcp '{\"name\":\"colibri\",\"command\":\"npx\",\"args\":[\"-y\",\"@t4zxxx1/colibri-mcp\"]}'
    ```
    ```bat
    :: Windows cmd
-   code --add-mcp "{\"name\":\"colibri\",\"command\":\"npx\",\"args\":[\"-y\",\"github:t4zxxx1/colibri-mcp\"]}"
+   code --add-mcp "{\"name\":\"colibri\",\"command\":\"npx\",\"args\":[\"-y\",\"@t4zxxx1/colibri-mcp\"]}"
    ```
    Using VS Code Insiders? Replace `code` with `code-insiders`.
-3. **Command Palette** — `Ctrl+Shift+P` (`⌘⇧P` on Mac) → **MCP: Add Server** → **Command (stdio)** → paste `npx -y github:t4zxxx1/colibri-mcp` → name it `colibri` → **Global**.
+3. **Command Palette** — `Ctrl+Shift+P` (`⌘⇧P` on Mac) → **MCP: Add Server** → **Command (stdio)** → paste `npx -y @t4zxxx1/colibri-mcp` → name it `colibri` → **Global**.
 4. **Only for one project** — create `.vscode/mcp.json` in the project folder:
 
    ```json
@@ -128,7 +129,7 @@ Pick **one** of these:
        "colibri": {
          "type": "stdio",
          "command": "npx",
-         "args": ["-y", "github:t4zxxx1/colibri-mcp"]
+         "args": ["-y", "@t4zxxx1/colibri-mcp"]
        }
      }
    }
@@ -148,7 +149,7 @@ Then open **Copilot Chat**, switch to **Agent** mode, click the 🔧 **tools** i
      "mcpServers": {
        "colibri": {
          "command": "npx",
-         "args": ["-y", "github:t4zxxx1/colibri-mcp"]
+         "args": ["-y", "@t4zxxx1/colibri-mcp"]
        }
      }
    }
@@ -157,7 +158,7 @@ Then open **Copilot Chat**, switch to **Agent** mode, click the 🔧 **tools** i
 3. Colibri appears in the list with a green dot and its 8 tools. Ask Cline: *"Use Colibri to open example.com"*.
 </details>
 
-> **Windows:** if your client says `npx` is not found, use `"command": "cmd"` and `"args": ["/c", "npx", "-y", "github:t4zxxx1/colibri-mcp"]`.
+> **Windows:** if your client says `npx` is not found, use `"command": "cmd"` and `"args": ["/c", "npx", "-y", "@t4zxxx1/colibri-mcp"]`.
 
 <a id="manual-configuration"></a>
 
@@ -173,7 +174,7 @@ Then open **Copilot Chat**, switch to **Agent** mode, click the 🔧 **tools** i
   "mcpServers": {
     "colibri": {
       "command": "npx",
-      "args": ["-y", "github:t4zxxx1/colibri-mcp"],
+      "args": ["-y", "@t4zxxx1/colibri-mcp"],
       "env": { "CB_ALLOWED_DOMAINS": "" }
     }
   }
@@ -187,7 +188,7 @@ Then open **Copilot Chat**, switch to **Agent** mode, click the 🔧 **tools** i
 ```toml
 [mcp_servers.colibri]
 command = "npx"
-args = ["-y", "github:t4zxxx1/colibri-mcp"]
+args = ["-y", "@t4zxxx1/colibri-mcp"]
 ```
 </details>
 
@@ -473,7 +474,7 @@ Yes, with **attach mode** (Chrome 144+). No new window, no new tab, no new login
 2. Add `"env": { "CB_MODE": "attach" }` to the Colibri entry in your agent's MCP config.
 3. On the first call Chrome asks you to **allow** the connection: click *Allow*.
 
-Colibri finds the running Chrome by itself and picks the focused/visible tab. If you switch tab, the step `{"tab":"active"}` follows you. It never closes your Chrome or your tabs; only tabs it opened itself are closed on exit. Check the setup with `npx -y github:t4zxxx1/colibri-mcp --attach`. Prefer a separate tab? Add `"CB_TAB": "new"`.
+Colibri finds the running Chrome by itself and picks the focused/visible tab. If you switch tab, the step `{"tab":"active"}` follows you. It never closes your Chrome or your tabs; only tabs it opened itself are closed on exit. Check the setup with `npx -y @t4zxxx1/colibri-mcp --attach`. Prefer a separate tab? Add `"CB_TAB": "new"`.
 </details>
 
 <details>
@@ -485,7 +486,7 @@ Both are great, general-purpose tools. Colibri is narrower and cheaper for brows
 <details>
 <summary><b>How do I update or pin a version?</b></summary>
 
-`github:t4zxxx1/colibri-mcp` follows the latest `main`. To pin a release use `github:t4zxxx1/colibri-mcp#v0.5.11`. Claude Desktop users download the new `.mcpb` from [Releases](https://github.com/t4zxxx1/colibri-mcp/releases).
+`npx -y @t4zxxx1/colibri-mcp` always fetches the latest version from npm. To pin one use `@t4zxxx1/colibri-mcp@0.5.12`; to follow `main` before a release use `github:t4zxxx1/colibri-mcp`. Claude Desktop users download the new `.mcpb` from [Releases](https://github.com/t4zxxx1/colibri-mcp/releases).
 </details>
 
 <details>
@@ -513,7 +514,7 @@ If you don't solve it within `CB_HUMAN_WAIT` seconds (default 50) the agent is t
 By default Colibri starts Chrome through Playwright, which marks the browser as automated, so some sites loop on "verify you are human". Real Chrome mode makes Colibri drive a **normal Chrome** instead. No stealth tricks: it is simply a regular browser.
 
 1. Add `"env": { "CB_MODE": "cdp" }` to the Colibri entry in your agent's MCP config.
-2. That's it: on the first call Colibri starts a normal Chrome on port 9222 (profile in `~/.colibri/real-chrome`). To start it yourself: `npx -y github:t4zxxx1/colibri-mcp --chrome`.
+2. That's it: on the first call Colibri starts a normal Chrome on port 9222 (profile in `~/.colibri/real-chrome`). To start it yourself: `npx -y @t4zxxx1/colibri-mcp --chrome`.
 
 In this mode Colibri **never closes your Chrome**: on reconnect (`/mcp`) it only closes the tabs it opened. When a check blocks in the default mode, Colibri itself suggests switching.
 </details>

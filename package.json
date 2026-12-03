@@ -1,8 +1,10 @@
 {
-  "name": "colibri-mcp",
+  "name": "@t4zxxx1/colibri-mcp",
   "version": "0.5.12",
-  "private": true,
   "description": "MCP server that lets Claude, Copilot, Cursor and any AI agent drive Chrome by reading pages as compact text instead of screenshots, with a local Jev-style form engine (browse_task).",
+  "author": "t4zxxx1 (https://github.com/t4zxxx1)",
+  "funding": "https://github.com/sponsors/t4zxxx1",
+  "mcpName": "io.github.t4zxxx1/colibri-mcp",
   "keywords": [
     "mcp",
     "model-context-protocol",
@@ -64,5 +66,8 @@
   },
   "engines": {
     "node": ">=18"
+  },
+  "publishConfig": {
+    "access": "public"
   }
 }
