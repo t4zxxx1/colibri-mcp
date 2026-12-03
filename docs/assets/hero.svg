@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="700" height="880" viewBox="0 0 700 880" role="img" aria-label="Colibri MCP, the hummingbird browser for AI agents: reads pages as compact text. 89 times fewer tokens than screenshots.">
+<svg xmlns="http://www.w3.org/2000/svg" width="700" height="880" viewBox="0 0 700 880" role="img" aria-label="Colibri MCP, the hummingbird browser for AI agents: reads pages as compact text. 83 times fewer tokens than screenshots.">
   <defs>
     <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
       <stop offset="0" stop-color="#0b1020"/>
@@ -106,7 +106,7 @@
       <rect x="150" y="389" width="420" height="18" rx="9" fill="#1e293b"/>
       <rect class="pulse" x="150" y="389" width="6" height="18" rx="3" fill="#34d399" filter="url(#glow)"/>
       <rect class="grow" x="150" y="389" width="6" height="18" rx="3" fill="url(#good)"/>
-      <text class="fadein mono" x="168" y="403" font-size="13" fill="#6ee7b7" font-weight="700">27,760 · 89× less</text>
+      <text class="fadein mono" x="168" y="403" font-size="13" fill="#6ee7b7" font-weight="700">29,750 · 83× less</text>
 
       <g class="fadein">
         <rect x="0" y="426" width="168" height="30" rx="8" fill="#052e2b" stroke="#115e59"/>

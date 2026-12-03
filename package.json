@@ -44,7 +44,8 @@
     "bench:task": "node test/bench-task.mjs",
     "bench:pages": "node test/bench-pages.mjs",
     "profile": "node test/profile.mjs",
-    "build": "node scripts/build.mjs"
+    "build": "node scripts/build.mjs",
+    "bench:report": "node scripts/bench-report.mjs"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.32.2",
@@ -54,9 +55,12 @@
   "devDependencies": {
     "@anthropic-ai/mcpb": "2.1.2",
     "@anthropic-ai/tokenizer": "0.0.4",
+    "@playwright/cli": "^0.1.25",
     "@playwright/mcp": "0.0.83",
     "@tontoko/fast-playwright-mcp": "^0.2.0",
-    "agent-browser": "^0.41.0"
+    "agent-browser": "^0.41.0",
+    "playwright-slim": "^0.0.54-slim.1.10",
+    "webclaw-mcp": "^0.10.0"
   },
   "engines": {
     "node": ">=18"

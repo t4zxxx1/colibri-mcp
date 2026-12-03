@@ -11,7 +11,7 @@ import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
 import { serve } from './server.mjs';
 import { connect, TEST_ENV, TMP } from './mcp-client.mjs';
 import { createRequire } from 'node:module';
-import { m4, m5, m6, agentBrowserSkillStub } from './bench-rivals.mjs';
+import { m4, m5, m6, m7, m8, agentBrowserSkillStub, PWCLI_SKILL } from './bench-rivals.mjs';
 
 const SCR = TMP;
 fs.mkdirSync(SCR, { recursive: true });
@@ -366,12 +366,18 @@ const NAMES = {
   M5: 'agent-browser MCP',
   M6: 'Fast Playwright MCP',
   M4b: 'agent-browser CLI senza guida',
+  M7: 'Playwright CLI',
+  M7b: 'Playwright CLI senza guida',
+  M8: 'playwright-slim',
 };
-const ONLY = (process.env.METHODS || 'M1,M2,M3,M3t,M4,M5,M6').split(',');
+const ONLY = (process.env.METHODS || 'M1,M2,M3,M3t,M4,M5,M6,M7,M8').split(',');
 const results = {};
+const PWCLI_SKILL_TEXT = fs.readFileSync(PWCLI_SKILL, 'utf8');
 const defs = {
   M1: 1500, // ipotesi: definizione del tool computer/screenshot
   M4: 1500 + tok(agentBrowserSkillStub()), // ipotesi per il tool Bash + skill di agent-browser sempre presente
+  // tool Bash (ipotesi 1.500) + nome e descrizione della skill playwright-cli, l'unica parte sempre nel contesto
+  M7: 1500 + tok(PWCLI_SKILL_TEXT.split('---')[1] || ''),
 };
 const raw = (r) => r.calls.map((c) => ({ n: c.name, t: c.img ? c.img : tok(c.text), ms: Math.round(c.ms), ...(process.env.BENCH_DUMP ? { x: c.text } : {}) }));
 for (const task of ['T1', 'T2', 'T3']) {
@@ -384,16 +390,22 @@ for (const task of ['T1', 'T2', 'T3']) {
     M4: () => m4(task, base),
     M5: () => m5(task, base),
     M6: () => m6(task, base, { VW, VH }),
+    // la skill playwright-cli si carica per intero quando l'agente la usa: prima chiamata del compito
+    M7: async () => {
+      const r = await m7(task, base, { cwd: SCR });
+      return { ...r, calls: [{ name: 'Skill', args: { skill: 'playwright-cli' }, text: PWCLI_SKILL_TEXT, ms: 0 }, ...r.calls] };
+    },
+    M8: () => m8(task, base, { cwd: SCR }),
   };
   for (const m of ONLY) {
     const r = await runs[m]();
     if (r.tools) defs[m] = tok(JSON.stringify(r.tools)) + (r.instr ? tok(r.instr) : 0);
     results[task][m] = { ...metrics(r, defs[m]), raw: raw(r) };
     // variante: agente che conosce gia' i comandi e non carica la guida "core" (9.600 token circa)
-    if (m === 'M4') {
+    if (m === 'M4' || m === 'M7') {
       const r2 = { ...r, calls: r.calls.slice(1) };
-      defs.M4b = defs.M4;
-      results[task].M4b = { ...metrics(r2, defs.M4b), raw: raw(r2) };
+      defs[m + 'b'] = defs[m];
+      results[task][m + 'b'] = { ...metrics(r2, defs[m + 'b']), raw: raw(r2) };
     }
   }
 }

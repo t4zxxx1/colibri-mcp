@@ -22,9 +22,9 @@ function chromePath() {
   }[process.platform] || [];
   return cands.find((p) => fs.existsSync(p)) || '';
 }
-function run(cmd, args, env, input) {
+function run(cmd, args, env, input, cwd) {
   return new Promise((resolve) => {
-    const p = spawn(cmd, args, { env });
+    const p = spawn(cmd, args, { env, cwd });
     let stdout = '';
     let stderr = '';
     p.stdout.on('data', (d) => (stdout += d));
@@ -347,6 +347,199 @@ export async function m6(task, base, { VW, VH }) {
     const s = await call('browser_navigate', { url: base + '/index.html', expectation: { includeSnapshot: true } });
     const t3 = await call('browser_batch_execute', { steps: [{ tool: 'browser_click', arguments: { selectors: [{ ref: findRef(s, 'link', 'Elenco progetti') }] }, expectation: READ_MAIN }], globalExpectation: QUIET });
     okTask = /25 progetti trovati/.test(t3);
+  }
+  await c.close();
+  return { calls: out, tools, ok: okTask };
+}
+
+// ---------------- M7: Playwright CLI (Microsoft) ----------------
+// Come in Claude Code: comandi nella shell, piu' comandi concatenati con && in una sola chiamata Bash.
+// Le azioni non restituiscono lo snapshot (finisce in un file); l'agente usa `snapshot`, `snapshot "main"` e `find`.
+const PWCLI_JS = path.join(path.dirname(require.resolve('@playwright/cli/package.json')), 'playwright-cli.js');
+export const PWCLI_SKILL = path.join(path.dirname(require.resolve('@playwright/cli/package.json')), 'node_modules', 'playwright-core', 'lib', 'tools', 'skills', 'playwright-cli', 'SKILL.md');
+export async function m7(task, base, { cwd }) {
+  const session = `bench-${task}-${Date.now()}`;
+  const out = [];
+  const one = async (args) => {
+    const r = await run(process.execPath, [PWCLI_JS, '-s=' + session, ...args], { ...process.env, PWCLI_CWD: cwd }, undefined, cwd);
+    return r.stdout + r.stderr;
+  };
+  const q = (a) => (/[\s'"(]/.test(a) ? JSON.stringify(a) : a);
+  // una chiamata Bash con i comandi uniti da &&: si ferma al primo errore
+  const chain = async (cmds) => {
+    const t0 = performance.now();
+    let text = '';
+    let failed = -1;
+    for (let i = 0; i < cmds.length; i++) {
+      const o = await one(cmds[i]);
+      text += o;
+      if (/^### Error/m.test(o)) {
+        failed = i;
+        break;
+      }
+    }
+    out.push({ name: 'bash', args: { command: cmds.map((c) => 'playwright-cli ' + c.map(q).join(' ')).join(' && ') }, text, ms: performance.now() - t0 });
+    return { text, failed };
+  };
+  // come farebbe un agente: se la catena si ferma su un errore, attende e ripete dal comando fallito
+  const chainRetry = async (cmds, tries = 2) => {
+    let r = await chain(cmds);
+    let all = r.text;
+    for (let k = 0; k < tries && r.failed >= 0; k++) {
+      cmds = cmds.slice(r.failed);
+      await new Promise((res) => setTimeout(res, 1000));
+      r = await chain(cmds);
+      all += '\n' + r.text;
+    }
+    return all;
+  };
+  const byRole = (role, name) => `getByRole('${role}', { name: '${name}', exact: true })`;
+  let okTask = false;
+  if (task === 'T1') {
+    const s = await chainRetry([['open', base + '/domanda1.html', '--browser=chrome'], ['snapshot']]);
+    const R = (role, name) => findRef(s, role, name);
+    await chainRetry([
+      ['click', R('button', 'Rifiuta')],
+      ['fill', R('textbox', 'Ragione sociale'), 'Alfa Meccanica S.r.l.'],
+      ['fill', R('textbox', 'Partita IVA'), '01234567890'],
+      ['fill', R('textbox', 'Codice fiscale azienda'), '01234567890'],
+      ['select', R('combobox', 'Codice ATECO'), '62'],
+      ['select', R('combobox', 'Regione'), 'Campania'],
+      ['select', R('combobox', 'Provincia'), 'Napoli'],
+      ['fill', R('combobox', 'Comune'), 'Isch'],
+      ['click', byRole('option', 'Ischia')],
+      ['fill', R('textbox', 'Indirizzo sede legale'), 'Via Roma 1'],
+      ['fill', R('textbox', 'CAP'), '80077'],
+      ['fill', R('textbox', 'PEC'), 'alfa@pec.it'],
+      ['fill', R('textbox', 'Nome'), 'Mario'],
+      ['fill', R('textbox', 'Cognome'), 'Rossi'],
+      ['fill', R('textbox', 'Email'), 'mario@alfa.it'],
+      ['check', R('radio', 'Legale rappresentante')],
+      ['fill', R('textbox', 'Titolo del piano'), 'Competenze digitali 2026'],
+      ['select', R('combobox', 'Fonte di finanziamento'), 'Fondo Nuove Competenze'],
+      ['fill', R('spinbutton', 'Numero dipendenti coinvolti'), '12'],
+      ['fill', R('spinbutton', 'Ore di formazione'), '40'],
+      ['fill', R('textbox', 'Data inizio'), '2026-11-03'],
+      ['fill', R('textbox', 'Data fine'), '15/12/2026'],
+      ['fill', R('textbox', 'Descrizione degli obiettivi'), 'Sviluppare competenze digitali di base per 12 dipendenti.'],
+    ]);
+    // [conferma utente per le dichiarazioni]
+    const r3 = await chainRetry([['check', R('checkbox', 'Dichiaro di aver letto')], ['check', R('checkbox', 'Dichiaro che i dati')], ['click', R('button', 'Avanti')], ['snapshot', 'main']]);
+    // [conferma utente per l'invio]
+    const r4 = await chainRetry([['click', byRole('button', 'Invia domanda')], ['click', byRole('button', 'Conferma invio')], ['find', 'Protocollo']]);
+    okTask = /Riepilogo e invio/.test(r3) && /Ischia/.test(r3) && /Protocollo n\. 2026\/004512/.test(r4);
+  } else if (task === 'T2') {
+    const s = await chainRetry([['open', base + '/elenco.html', '--browser=chrome'], ['snapshot']]);
+    const m = s.match(/cell "PF-2026-115"[^\n]*\n(?:\s+-[^\n]*\n)*?\s+- link "Visualizza" \[ref=(e\d+)\]/);
+    if (!m) throw new Error('Playwright CLI T2: riga non trovata');
+    const t2 = await chainRetry([['click', m[1]], ['snapshot', 'main']]);
+    okTask = /Ed\. 6/.test(t2) && /PF-2026-115/.test(t2);
+  } else if (task === 'T3') {
+    const s = await chainRetry([['open', base + '/index.html', '--browser=chrome'], ['snapshot']]);
+    const t3 = await chainRetry([['click', findRef(s, 'link', 'Elenco progetti')], ['find', 'progetti trovati']]);
+    okTask = /25 progetti trovati/.test(t3);
+  }
+  await one(['close']);
+  return { calls: out, tools: null, ok: okTask };
+}
+
+// ---------------- M8: playwright-slim (Playwright MCP con tool raggruppati) ----------------
+// Stessa sequenza di Playwright MCP (M2), ma con i 4 tool raggruppati (navigation, capture, interaction, control).
+// Lo schema pubblicato chiede `ref`, il server sottostante vuole `target`: l'agente legge l'errore e si corregge.
+const SLIM_JS = path.join(path.dirname(require.resolve('playwright-slim/package.json')), 'index.js');
+export async function m8(task, base, { cwd }) {
+  const t = new StdioClientTransport({ command: process.execPath, args: [SLIM_JS], stderr: 'pipe', cwd });
+  const c = new Client({ name: 'bench', version: '1' });
+  await c.connect(t);
+  const tools = (await c.listTools()).tools;
+  const out = [];
+  let useTarget = false;
+  const fix = (args) => {
+    if (!useTarget) return args;
+    const a = { ...args };
+    if ('ref' in a) (a.target = a.ref), delete a.ref;
+    if (a.fields) a.fields = a.fields.map(({ ref, ...f }) => ({ ...f, target: ref }));
+    return a;
+  };
+  const call = async (name, args) => {
+    const t0 = performance.now();
+    let r = await c.callTool({ name, arguments: fix(args) });
+    let text = r.content.filter((x) => x.type === 'text').map((x) => x.text).join('\n');
+    out.push({ name, args: fix(args), text, ms: performance.now() - t0 });
+    if (r.isError && !useTarget && /at target/.test(text)) {
+      useTarget = true;
+      return call(name, args);
+    }
+    if (r.isError) throw new Error(`playwright-slim ${name}: ${text.slice(0, 300)}`);
+    return text;
+  };
+  const snap = () => call('capture', { action: 'snapshot' });
+  let okTask = false;
+  if (task === 'T1') {
+    await call('navigation', { action: 'navigate', url: base + '/domanda1.html' });
+    let s = await snap();
+    const ref = (role, name) => findRef(s, role, name);
+    await call('interaction', { action: 'click', element: 'Rifiuta cookie', ref: ref('button', 'Rifiuta') });
+    const F = (name, type, role, value) => ({ name, type, ref: ref(role, name), value });
+    await call('interaction', {
+      action: 'fill_form',
+      fields: [
+        F('Ragione sociale', 'textbox', 'textbox', 'Alfa Meccanica S.r.l.'),
+        F('Partita IVA', 'textbox', 'textbox', '01234567890'),
+        F('Codice fiscale azienda', 'textbox', 'textbox', '01234567890'),
+        F('Codice ATECO', 'combobox', 'combobox', '62 - Industrie alimentari (62)'),
+        F('Regione', 'combobox', 'combobox', 'Campania'),
+        F('Provincia', 'combobox', 'combobox', 'Napoli'),
+        F('Indirizzo sede legale', 'textbox', 'textbox', 'Via Roma 1'),
+        F('CAP', 'textbox', 'textbox', '80077'),
+        F('PEC', 'textbox', 'textbox', 'alfa@pec.it'),
+        F('Nome', 'textbox', 'textbox', 'Mario'),
+        F('Cognome', 'textbox', 'textbox', 'Rossi'),
+        F('Email', 'textbox', 'textbox', 'mario@alfa.it'),
+        F('Legale rappresentante', 'radio', 'radio', 'true'),
+        F('Titolo del piano', 'textbox', 'textbox', 'Competenze digitali 2026'),
+        F('Fonte di finanziamento', 'combobox', 'combobox', 'Fondo Nuove Competenze'),
+        F('Numero dipendenti coinvolti', 'textbox', 'spinbutton', '12'),
+        F('Ore di formazione', 'textbox', 'spinbutton', '40'),
+        F('Data inizio', 'textbox', 'textbox', '2026-11-03'),
+        F('Data fine', 'textbox', 'textbox', '15/12/2026'),
+        F('Descrizione degli obiettivi', 'textbox', 'textbox', 'Sviluppare competenze digitali di base per 12 dipendenti.'),
+      ],
+    });
+    await call('interaction', { action: 'type', element: 'Comune', ref: ref('combobox', 'Comune'), text: 'Isch', slowly: true });
+    s = await snap();
+    await call('interaction', { action: 'click', element: 'Ischia', ref: ref('option', 'Ischia') });
+    // [conferma utente per le dichiarazioni]
+    await call('interaction', {
+      action: 'fill_form',
+      fields: [
+        { name: 'Privacy', type: 'checkbox', ref: ref('checkbox', 'Dichiaro di aver letto'), value: 'true' },
+        { name: 'Veridicita', type: 'checkbox', ref: ref('checkbox', 'Dichiaro che i dati'), value: 'true' },
+      ],
+    });
+    await call('interaction', { action: 'click', element: 'Avanti', ref: ref('button', 'Avanti') });
+    s = await snap();
+    const riep = s;
+    // [conferma utente per l'invio]
+    await call('interaction', { action: 'click', element: 'Invia domanda', ref: ref('button', 'Invia domanda') });
+    s = await snap();
+    await call('interaction', { action: 'click', element: 'Conferma invio', ref: ref('button', 'Conferma invio') });
+    s = await snap();
+    okTask = /Protocollo n\. 2026\/004512/.test(s) && /Ischia/.test(riep);
+  } else if (task === 'T2') {
+    await call('navigation', { action: 'navigate', url: base + '/elenco.html' });
+    let s = await snap();
+    const m = s.match(/cell "PF-2026-115"[^\n]*\n(?:\s+-[^\n]*\n)*?\s+- link "Visualizza" \[ref=((?:f\d+)?e\d+)\]/);
+    if (!m) throw new Error('playwright-slim T2: riga non trovata');
+    await call('interaction', { action: 'click', element: 'Visualizza PF-2026-115', ref: m[1] });
+    s = await snap();
+    okTask = /Ed\. 6/.test(s) && /PF-2026-115/.test(s);
+  } else if (task === 'T3') {
+    await call('navigation', { action: 'navigate', url: base + '/index.html' });
+    let s = await snap();
+    await call('interaction', { action: 'click', element: 'Elenco progetti', ref: findRef(s, 'link', 'Elenco progetti') });
+    s = await snap();
+    okTask = /25 progetti trovati/.test(s);
   }
   await c.close();
   return { calls: out, tools, ok: okTask };
