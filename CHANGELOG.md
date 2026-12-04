@@ -1,5 +1,14 @@
 # Changelog
 
+## 0.5.13
+
+**Interrupted batches resume where they stopped.** The agent no longer rewrites the rest of the plan.
+
+- When `browse_do` stops (a step fails, a `!c` action waits for your confirmation, or a CAPTCHA/verification has to be solved), the steps not yet run are saved and the answer says so: `3 passi successivi salvati: resume:true li esegue…`.
+- New `resume:true` on `browse_do`: runs the steps you send (the fixed step, or the same step with `confirm:true`) and then the saved ones. With empty `steps` it retries the stopped step as it was.
+- Same safety as before: a `confirm` applies only to the step it is on, never to other `!c` steps in the saved plan. Saved steps are valid once, in the same tab, for 10 minutes; `browse_open` and `browse_task` discard them.
+- Tests: `test/v0513.mjs` (12 checks) and a resume flow on the real httpbin.org form in `npm run test:live`.
+
 ## 0.5.12
 
 **Work in your own Chrome, in the tab you are looking at.** No new window, no new tab, no new logins.

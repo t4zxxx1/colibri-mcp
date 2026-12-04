@@ -487,7 +487,7 @@ Both are great, general-purpose tools. Colibri is narrower and cheaper for brows
 <details>
 <summary><b>How do I update or pin a version?</b></summary>
 
-`npx -y @t4zxxx1/colibri-mcp` always fetches the latest version from npm. To pin one use `@t4zxxx1/colibri-mcp@0.5.12`; to follow `main` before a release use `github:t4zxxx1/colibri-mcp`. Claude Desktop users download the new `.mcpb` from [Releases](https://github.com/t4zxxx1/colibri-mcp/releases).
+`npx -y @t4zxxx1/colibri-mcp` always fetches the latest version from npm. To pin one use `@t4zxxx1/colibri-mcp@0.5.13`; to follow `main` before a release use `github:t4zxxx1/colibri-mcp`. Claude Desktop users download the new `.mcpb` from [Releases](https://github.com/t4zxxx1/colibri-mcp/releases).
 </details>
 
 <details>

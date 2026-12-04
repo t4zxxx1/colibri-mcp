@@ -487,7 +487,7 @@ Sono ottimi strumenti generici. Colibri è più specifico e più economico per n
 <details>
 <summary><b>Come aggiorno o blocco una versione?</b></summary>
 
-`npx -y @t4zxxx1/colibri-mcp` scarica sempre l'ultima versione da npm. Per fissarne una usa `@t4zxxx1/colibri-mcp@0.5.12`; per seguire `main` prima di una release usa `github:t4zxxx1/colibri-mcp`. Su Claude Desktop scarica il nuovo `.mcpb` dalle [Release](https://github.com/t4zxxx1/colibri-mcp/releases).
+`npx -y @t4zxxx1/colibri-mcp` scarica sempre l'ultima versione da npm. Per fissarne una usa `@t4zxxx1/colibri-mcp@0.5.13`; per seguire `main` prima di una release usa `github:t4zxxx1/colibri-mcp`. Su Claude Desktop scarica il nuovo `.mcpb` dalle [Release](https://github.com/t4zxxx1/colibri-mcp/releases).
 </details>
 
 <details>

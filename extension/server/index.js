@@ -437,7 +437,7 @@ const INSTRUCTIONS = (CODE_MODE ? [
   .filter(Boolean)
   .join('\n');
 
-const server = new McpServer({ name: 'colibri', version: '0.5.12' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'colibri', version: '0.5.13' }, { instructions: INSTRUCTIONS });
 
 for (const t of ACTIVE) {
   server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.input, annotations: t.annotations }, wrap(t.run, t.name));
