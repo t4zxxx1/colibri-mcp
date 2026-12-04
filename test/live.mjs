@@ -57,6 +57,20 @@ r = await timed('browse_task', {
 ok(/parametri: 7\/7/.test(r.text) && !r.isError, `httpbin: 7/7 campi (${r.info})`, r.text);
 ok(/"custname": "Mario Rossi"/.test(r.text) || /atteso.*trovato|trovato/i.test(r.text) || has(r.text, 'Mario Rossi'), 'httpbin: invio verificato dalla risposta del server', r.text);
 
+// ripresa di un blocco interrotto sullo stesso modulo reale: errore a meta', invio bloccato, poi confermato
+await timed('browse_open', { url: 'https://httpbin.org/forms/post', rows: false });
+r = await timed('browse_do', {
+  steps: [{ fill: 'Customer name', text: 'Luigi Verdi' }, { fill: 'Codice fiscale', text: 'X' }, { fill: 'Telephone', text: '3337654321' }, { click: 'Submit order' }, { find: 'Luigi Verdi' }],
+  view: 'none',
+});
+ok(/^ok 1\/5/.test(r.text) && /3 passi successivi salvati/.test(r.text), `httpbin: errore al passo 2, 3 passi salvati (${r.info})`, r.text);
+r = await timed('browse_do', { steps: [{ fill: 'Delivery instructions', text: 'ripresa' }], resume: true, view: 'none' });
+ok(/^ok 2\/4/.test(r.text) && /BLOCCATO/.test(r.text) && /1 passo successivo salvato/.test(r.text), `httpbin: resume compila e si ferma sull'invio (${r.info})`, r.text);
+r = await timed('browse_do', { steps: [{ click: 'Submit order', confirm: true }], resume: true, view: 'none' });
+ok(/^ok 2\/2/.test(r.text) && has(r.text, 'Luigi Verdi'), `httpbin: resume con confirm invia e legge la risposta (${r.info})`, r.text);
+r = await timed('browse_read', { mode: 'find', query: '3337654321' });
+ok(has(r.text, '3337654321') && !/"custtel": ""/.test(r.text), 'httpbin: il server ha ricevuto anche il passo ripreso (telefono)', r.text);
+
 // sito grande: nessun falso blocco anti-bot
 r = await timed('browse_open', { url: 'https://it.wikipedia.org/wiki/Trochilidae' });
 ok(!/verifica|captcha|cloudflare/i.test(r.text.split('\n').slice(0, 3).join(' ')) && /Trochilidae|colibr/i.test(r.text), `Wikipedia: nessun falso blocco (${r.info})`, r.text.slice(0, 400));

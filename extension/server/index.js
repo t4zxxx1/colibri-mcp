@@ -59,7 +59,7 @@ const stepSec = (s) => {
 const limitOf = (name, a) => {
   if (name !== 'browse_do') return LIMIT[name] || 45;
   if (TABS_ONLY(a)) return 10;
-  const steps = (a && Array.isArray(a.steps) && a.steps) || [];
+  const steps = [...((a && Array.isArray(a.steps) && a.steps) || []), ...(a && a.resume ? S.planSteps() : [])];
   return Math.min(90, 15 + steps.reduce((t, s) => t + stepSec(s), 0) + (a && a.script ? SCRIPT_MAX_MS / 1000 : 0));
 };
 // come within(), ma il tempo passato con una verifica in attesa dell'utente non viene contato
@@ -213,17 +213,24 @@ async function runCode(code, rows, outerConfirm) {
   const r = await runScript(code, { rows, call: (n, a) => apiCall(n, a, outerConfirm) });
   return (r.ok ? '' : 'script: errore: ') + r.out + (r.calls ? `\n(script: ${r.calls} chiamate)` : '');
 }
-async function runDo({ steps, view, script, confirm }) {
+async function runDo({ steps, view, script, confirm, resume }) {
+  let resumed = 0;
+  if (resume) {
+    // i passi salvati arrivano da una chiamata MCP precedente: i loro confirm restano quelli di allora
+    const p = S.takePlan(steps);
+    steps = p.steps;
+    resumed = p.saved;
+  }
   if (!script) {
     if (!steps.length) throw new Error('steps vuoto');
-    return S.run(steps, { view });
+    return S.run(steps, { view, resumed });
   }
   // con lo script si restituiscono solo l'esito dei passi (prima parte) e il risultato dello script
   let head = '';
   let rows;
   if (steps.length) {
     // i passi arrivano dalla chiamata MCP: i loro confirm restano validi come senza script
-    const out = await S.run(steps, { view: view === 'none' ? 'none' : 'full' });
+    const out = await S.run(steps, { view: view === 'none' ? 'none' : 'full', resumed });
     const k = out.indexOf('\n---\n');
     head = k < 0 ? out : out.slice(0, k);
     rows = (k < 0 ? '' : out.slice(k + 5)).split('\n');
@@ -263,9 +270,17 @@ const TOOLS = [
   {
     name: 'browse_do',
     title: 'Esegui passi',
-    description: 'Run up to 40 steps in order, return only the diff; stops at the first error or block. view: diff|full|none.',
-    schema: obj({ steps: { type: 'array', items: { type: 'object' }, description: STEPS_DOC }, view: en(['diff', 'full', 'none']), script: str(SCRIPT_DOC) }, ['steps']),
-    input: { steps: z.array(Step).max(40), view: z.enum(['diff', 'full', 'none']).optional(), script: z.string().max(20000).optional(), confirm: z.boolean().optional() },
+    description: 'Run up to 40 steps in order, return only the diff; stops at the first error or block and saves the steps not yet run. view: diff|full|none.',
+    schema: obj(
+      {
+        steps: { type: 'array', items: { type: 'object' }, description: STEPS_DOC },
+        view: en(['diff', 'full', 'none']),
+        resume: bool('After a stop: run steps (the fixed or confirmed step; empty = retry it) then the saved remaining ones, without resending them.'),
+        script: str(SCRIPT_DOC),
+      },
+      ['steps'],
+    ),
+    input: { steps: z.array(Step).max(40), view: z.enum(['diff', 'full', 'none']).optional(), resume: z.boolean().optional(), script: z.string().max(20000).optional(), confirm: z.boolean().optional() },
     run: (a) => runDo(a),
   },
   {
@@ -411,7 +426,7 @@ const INSTRUCTIONS = (CODE_MODE ? [
   'Row: id role "name" [x]/[ ] ="value" opz:N|a|b flags !s »"msg". Flags: req inv ok off ro exp col on, cop=covered by overlay; ~name=guessed from icon. e1..e9=consecutive refs. "! "=alert/progress/cookie banner.',
   act ? 'Table rows: @"row text": e12 link "View" · e13 btn "Del"; next rows with the same elements list only refs, same order. Without ref: {"name":"View","row":"row text"}.' : '',
   act ? 'Diff: "N campi impostati come richiesto"=verified writes; ~changed +new -removed »new text !alert.' : '',
-  act ? '!c=side effects (submit, confirm, save, delete, pay, accept terms, upload): blocked; ask the user, then repeat only that step with "confirm":true (script: on browse_do).' : '',
+  act ? '!c=side effects (submit, confirm, save, delete, pay, accept terms, upload): blocked; ask the user, then repeat only that step with "confirm":true (+resume:true runs the saved rest; script: on browse_do).' : '',
   act ? '!x=password/card/OTP/IBAN: never fill, the user types it. !p=personal data.' : '',
   'CAPTCHA: Colibri pauses while the user solves it; if still pending, ask the user' + (has('view') ? ', then browse_view.' : '.'),
   cfg.mode !== 'launch' && cfg.tab === 'active'

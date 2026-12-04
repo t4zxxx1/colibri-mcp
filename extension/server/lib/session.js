@@ -27,6 +27,10 @@ const evalIn = (f, fn, arg, ms = 2500) => {
 };
 const firstLine = (e) => String((e && e.message) || e).split('\n')[0].replace(/^\w+Error: /, '').slice(0, 220);
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+// passi rimasti di un blocco interrotto: si possono riprendere con resume:true per qualche minuto
+const PLAN_TTL_MS = 10 * 60 * 1000;
+const planHint = (n, failed) =>
+  n ? ` · ${n} ${n > 1 ? 'passi successivi salvati' : 'passo successivo salvato'}: resume:true li esegue dopo ${failed ? 'i passi che invii (o il passo fermo ripetuto)' : 'la verifica'}` : '';
 export const within = (p, ms, msg = 'tempo scaduto') => {
   let t;
   return Promise.race([p, new Promise((_, rej) => (t = setTimeout(() => rej(new Error(msg)), ms)))]).finally(() => clearTimeout(t));
@@ -895,6 +899,7 @@ export class Session {
 
   // ---------- tool: open ----------
   async open(url, { rows, filter, search } = {}) {
+    this.plan = null; // pagina nuova: un blocco interrotto non ha piu' senso
     let page = await this.ensure();
     const u = this.checkUrl(url, { strip: true });
     let resp = null;
@@ -1348,18 +1353,46 @@ export class Session {
     return 'schede: ' + pages.map((p, k) => `${k + 1}${p === cur ? '*' : ''} ${url(p)}`).join(' | ');
   }
 
-  async run(steps, { view = 'diff' } = {}) {
+  /**
+   * Passi di un blocco interrotto (errore, azione !c bloccata, verifica anti-bot): con resume:true si
+   * riprendono senza che il modello li riscriva. given = passi nuovi che sostituiscono quello fermo
+   * (corretto, o lo stesso con confirm:true); senza, il passo fermo si ripete cosi' com'era.
+   * Valgono solo nella stessa scheda, per PLAN_TTL_MS, e una volta sola.
+   */
+  takePlan(given = []) {
+    const p = this.plan;
+    this.plan = null;
+    if (!p) throw new Error('nessun blocco interrotto da riprendere: invia i passi');
+    if (Date.now() - p.at > PLAN_TTL_MS) throw new Error(`il blocco interrotto e' scaduto (${Math.round(PLAN_TTL_MS / 60000)} min): invia di nuovo i passi`);
+    if (p.page !== this.page || p.page.isClosed()) throw new Error('la scheda e\' cambiata dal blocco interrotto: invia di nuovo i passi');
+    const head = given.length ? given : p.failed ? [p.failed] : [];
+    return { steps: [...head, ...p.rest], saved: p.rest.length };
+  }
+
+  /** Quanti passi riprenderebbe resume:true (per il tempo massimo della chiamata), senza consumarli. */
+  planSteps() {
+    return this.plan ? [this.plan.failed, ...this.plan.rest].filter(Boolean) : [];
+  }
+
+  async run(steps, { view = 'diff', resumed = 0 } = {}) {
     if (steps.length && steps.every((s) => s && s.tab === 'list' && Object.keys(s).length === 1)) return `ok ${steps.length}/${steps.length} · ${await this.tabList()}`;
+    this.plan = null;
     let page = await this.ensure();
     const notes = [];
+    if (resumed) notes.push(`ripresa: ${resumed} ${resumed > 1 ? 'passi salvati' : 'passo salvato'} in coda`);
     let done = 0;
     let warns = 0;
     let t0s = 0;
     let stop = '';
+    // passo da cui il blocco si e' fermato (failed = passo da rifare, rest = quelli mai eseguiti)
+    let halt = null;
     const g0 = await this.humanGate(page);
     page = g0.page;
     if (g0.note) notes.push(g0.note);
-    if (g0.stuck) return `ok 0/${steps.length} · fermo: ${g0.note}`;
+    if (g0.stuck) {
+      this.plan = { failed: null, rest: steps.slice(), page, at: Date.now() };
+      return `ok 0/${steps.length} · fermo: ${g0.note}` + planHint(steps.length, false);
+    }
     let snap = await this.collect();
     if (!this.last || this.last.page !== page) this.remember(snap);
     const touched = new Map();
@@ -1375,9 +1408,11 @@ export class Session {
       const tag = `passo ${i + 1}`;
       if (!act) {
         stop = `${tag}: azione non riconosciuta (${Object.keys(st).join(',') || 'vuoto'})`;
+        halt = { i, failed: true };
         break;
       }
       if (!['goto', 'back', 'tab', 'wait', 'find', 'read'].includes(act) && page.url() !== 'about:blank' && !this.allowedUrl(page.url())) {
+        // fuori dai domini consentiti: niente da riprendere
         stop = `${tag}: BLOCCATO, la pagina ${new URL(page.url()).hostname} e' fuori dai domini consentiti`;
         break;
       }
@@ -1388,6 +1423,7 @@ export class Session {
         const r = await this.step(act, st, snap, page);
         if (r && r.block) {
           stop = `${tag}: BLOCCATO ${r.block}`;
+          halt = { i, failed: true };
           break;
         }
         if (r && r.note) notes.push(`${tag}: ${r.note}`);
@@ -1400,6 +1436,7 @@ export class Session {
         this.stats.actions++;
       } catch (e) {
         stop = `${tag} (${act}): errore: ${firstLine(e)}`;
+        halt = { i, failed: true };
         if (BROKEN.test(String((e && e.message) || e))) {
           await this.recover().catch(() => {});
           stop += ' (scheda bloccata: riaperta sulla stessa pagina, ripeti il passo)';
@@ -1415,6 +1452,7 @@ export class Session {
           if (g.note) notes.push(`${tag}: ${g.note}`);
           if (g.stuck) {
             stop = `fermo dopo il passo ${i + 1}: verifica da completare`;
+            halt = { i, failed: false };
             break;
           }
         }
@@ -1426,6 +1464,12 @@ export class Session {
     if (this.pending.size) await Promise.race([Promise.all([...this.pending]), new Promise((r) => setTimeout(r, 15000))]);
 
     page = this.page;
+    if (halt) {
+      const rest = steps.slice(halt.i + 1);
+      // la scheda di riferimento e' quella attiva ora (dopo un eventuale recover o una scheda nuova adottata)
+      if (rest.length) this.plan = { failed: halt.failed ? steps[halt.i] : null, rest, page, at: Date.now() };
+      stop += planHint(rest.length, halt.failed);
+    }
     if (!stop) {
       const g = await this.humanGate(page);
       page = g.page;
@@ -2295,6 +2339,7 @@ export class Session {
 
   // ---------- tool: task ----------
   async task(a = {}) {
+    this.plan = null;
     return runTask(this, a);
   }
 
