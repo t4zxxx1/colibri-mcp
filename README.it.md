@@ -285,7 +285,7 @@ Le tabelle qui sopra usano agenti simulati. Per questo ho fatto decidere ogni pa
 > - **Sonnet:** Colibri costa il 34% in meno, con 111/117 prove riuscite contro 113/117.
 > - **Haiku:** Playwright MCP ne risolve di più, 69/69 contro 63/69.
 >
-> Tabelle complete, fallimenti controllati a mano e tutte le modifiche al verificatore sono in [docs/benchmark.md](docs/benchmark.md).
+> Tabelle complete, fallimenti controllati a mano e tutte le modifiche al verificatore sono in [docs/benchmark.md](docs/benchmark.md) (in inglese: [docs/real-model.md](docs/real-model.md)).
 
 <div align="right"><a href="#top">↑ torna su</a></div>
 

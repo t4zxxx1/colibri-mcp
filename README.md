@@ -285,7 +285,7 @@ The tables above use scripted agents. So I also let a real model decide every st
 > - **Sonnet:** Colibri cost 34% less, with 111/117 runs solved vs 113/117.
 > - **Haiku:** Playwright MCP solved more, 69/69 vs 63/69.
 >
-> Full tables, every failure checked by hand, and every change to the verifier are in [docs/benchmark.md](docs/benchmark.md).
+> Full tables, every failure checked by hand, and every change to the verifier are in [docs/real-model.md](docs/real-model.md).
 
 <div align="right"><a href="#top">↑ back to top</a></div>
 

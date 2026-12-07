@@ -6,6 +6,8 @@ Ultima misura completa: 2 dicembre 2026, Colibri 0.5.12, Windows 11, Chrome stab
 
 ## Prova con un modello vero (6-7 dicembre 2026)
 
+In inglese: [real-model.md](real-model.md).
+
 Le tabelle più sotto usano agenti simulati, con sequenze scritte a mano, su pagine costruite da me. Questa prova risponde alle due obiezioni principali: qui ogni passo lo decide un modello vero, e i siti sono reali.
 
 **Come è fatta**

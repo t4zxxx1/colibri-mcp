@@ -13,7 +13,7 @@ Final side-by-side on 25 tasks, same day, 75 runs per tool and model:
 
 - Every run that Playwright CLI solved and 0.5.14 did not is a login. Colibri leaves logins to the user.
 - 0.5.14 adds two small fixes to the measured build (new text with `view:"none"`, computation buttons without confirmation). They are covered by tests but not measured with a model.
-- Full tables and limits: [docs/benchmark.md](docs/benchmark.md).
+- Full tables and limits: [docs/real-model.md](docs/real-model.md).
 
 **Smaller models (found running the same tasks with Claude Haiku 5.5)**
 - Steps written in non-standard shapes are understood instead of arriving empty: `"click:e18"` as a string, `{"name":"click","target":"e18"}`, `{"action":"wait","ms":1000}`, `{"type":"fill","target":"e5","text":"…"}`. A step with only a target (`{"name":"Search","role":"button"}`) is a click, or a fill/select when it carries `text`/`option`; when it comes right before an action on an element it is only a note and is skipped (no double click on a checkbox). The reply shows the rewritten steps and the right form once. With Haiku 5.5 these shapes caused 42 step errors in 99 runs on the blind sets 2-6.
