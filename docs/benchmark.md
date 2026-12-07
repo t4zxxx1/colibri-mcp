@@ -4,6 +4,134 @@ Undici modi di far usare un browser a un agente AI, misurati sugli stessi compit
 
 Ultima misura completa: 2 dicembre 2026, Colibri 0.5.12, Windows 11, Chrome stabile. Per riprodurre: `npm ci && npm run bench` (serve Google Chrome installato), poi `node scripts/bench-report.mjs` rigenera tabelle e grafico. Risultati completi, chiamata per chiamata: [benchmark-results.json](benchmark-results.json).
 
+## Prova con un modello vero (6-7 dicembre 2026)
+
+Le tabelle più sotto usano agenti simulati, con sequenze scritte a mano, su pagine costruite da me. Questa prova risponde alle due obiezioni principali: qui ogni passo lo decide un modello vero, e i siti sono reali.
+
+**Come è fatta**
+- **Modelli:** Claude Code senza interfaccia (`claude -p`) con Claude Sonnet 5.5 e Claude Haiku 5.5.
+  - Ogni prova usa una sessione nuova, un solo strumento e un profilo del browser nuovo.
+- **Costo:** quello riportato da Claude Code per ogni prova, calcolato sui token reali, cache compresa. Include quindi anche il ragionamento con cui il modello decide cosa fare.
+- **Verifica automatica:** la risposta deve essere giusta e il dato deve comparire in quello che lo strumento ha restituito. Non basta che il modello lo sappia a memoria.
+  - Ogni fallimento è stato controllato a mano.
+- **Ripetizioni:** 3 prove per ogni compito e strumento, in ordine alternato.
+
+### Confronto diretto, stesso giorno (7 dicembre)
+
+Sono 25 compiti su siti reali, divisi in tre set:
+- **set 10:** 7 siti mai usati durante lo sviluppo;
+- **set 7:** i casi chiesti nei commenti dell'articolo su dev.to (finestre `prompt`, iframe, upload, scroll infinito, menu dipendenti, login, banner dei cookie senza "Rifiuta");
+- **set 2:** 8 siti.
+
+Playwright CLI 0.1.25 è usata come in Claude Code:
+- la skill ufficiale è caricata;
+- i comandi `playwright-cli` sono approvati in automatico;
+- curl e python sono bloccati, così il modello passa dal browser, come con Colibri, che non ha una shell.
+
+| Sonnet 5.5, 75 prove | Colibri 0.5.13 | Colibri 0.5.14 | Playwright CLI 0.1.25 | Playwright MCP 0.0.86¹ |
+|---|---|---|---|---|
+| riuscite | 62/75 | 72/75 | **74/75** | 74/75 |
+| riuscite senza il login | 62/72 | **72/72** | 71/72 | 71/72 |
+| costo | $1,871 | **$1,234** | $4,822 | $2,056 |
+| tempo | 1.362 s | **959 s** | 1.572 s | 981 s |
+| chiamate agli strumenti | 351 | **224** | 346 | 383 |
+
+| Haiku 5.5, 75 prove | Colibri 0.5.13 | Colibri 0.5.14 | Playwright CLI 0.1.25 | Playwright MCP 0.0.86¹ |
+|---|---|---|---|---|
+| riuscite | 60/75 | 70/75 | **72/75** | 69/75 |
+| riuscite senza il login | 60/72 | **70/72** | 69/72 | 66/72 |
+| costo | $0,171 | **$0,136** | $0,419 | $0,269 |
+| tempo | 1.473 s | **1.240 s** | 1.908 s | 1.424 s |
+| chiamate agli strumenti | 482 | **374** | 514 | 626 |
+
+¹ Playwright MCP (`--headless --isolated`) è stato misurato sugli stessi compiti nei giorni precedenti, non nello stesso giorno: il confronto è solo indicativo.
+
+- **0.5.14 contro Playwright CLI:**
+  - costo: -74% con Sonnet, -68% con Haiku;
+  - tempo: -39% e -35%;
+  - chiamate: -35% e -27%.
+- **Riuscite:** Playwright CLI ne ha 2 in più con ogni modello, tutte sul login. Colibri lo lascia all'utente per scelta: non scrive mai le password.
+- **0.5.14 contro 0.5.13:** 10 prove riuscite in più con ogni modello.
+  - Con Sonnet: costo -34%, tempo -30%, chiamate -36%.
+  - Con Haiku: costo -20%, tempo -16%, chiamate -22%.
+
+| set | modello | Colibri 0.5.13 | Colibri 0.5.14 | Playwright CLI 0.1.25 |
+|---|---|---|---|---|
+| 10 (cieco) | Sonnet | 18/21, $0,501 | 21/21, $0,402 | 21/21, $1,289 |
+| 10 (cieco) | Haiku | 21/21, $0,049 | 21/21, $0,040 | 21/21, $0,118 |
+| 7 (dev.to) | Sonnet | 20/30, $0,892 | 27/30, $0,559 | 29/30, $2,135 |
+| 7 (dev.to) | Haiku | 17/30, $0,088 | 25/30, $0,070 | 29/30, $0,176 |
+| 2 | Sonnet | 24/24, $0,478 | 24/24, $0,273 | 24/24, $1,398 |
+| 2 | Haiku | 22/24, $0,035 | 24/24, $0,026 | 22/24, $0,125 |
+
+**Fallimenti, controllati a mano:**
+- **Colibri 0.5.14:**
+  - login: 6, per scelta;
+  - wheel-size.com con Haiku: 2, perché il campo Year resta disattivato dopo la scelta della marca.
+- **Playwright CLI:**
+  - wheel-size.com: 1, il sito rispondeva 403;
+  - menu a scelta multipla di LambdaTest con Haiku: 2, la pagina non ha registrato la scelta;
+  - controlli dinamici di the-internet con Haiku: 1, un messaggio perso.
+- **Colibri 0.5.13:**
+  - finestra `prompt`: 6;
+  - login: 6;
+  - upload dentro un iframe: 5;
+  - modulo dentro un iframe: 4;
+  - wheel-size.com: 2;
+  - Wikidata: 2;
+  - menu a scelta multipla: 2;
+  - ptable: 1.
+
+### Set ciechi contro Playwright MCP
+
+Ogni set è stato congelato prima di provarci la versione di sviluppo che misura: per quella versione erano siti mai visti.
+
+| set | compiti | modello | Colibri (versione di sviluppo) | Playwright MCP 0.0.86 |
+|---|---|---|---|---|
+| 2 | 8 | Sonnet | 22/24, $0,406 | 24/24, $0,808 |
+| 3 | 8 | Sonnet | 24/24, $0,425 | 24/24, $0,651 |
+| 8 | 9 | Sonnet | 23/27, $0,466 | 24/27, $0,618 |
+| 8 | 9 | Haiku | 24/27, $0,058 | 27/27, $0,059 |
+| 9 | 7 | Sonnet | 21/21, $0,447 | 20/21, $0,730 |
+| 9 | 7 | Haiku | 18/21, $0,040 | 21/21, $0,067 |
+| 10 | 7 | Sonnet | 21/21, $0,435 | 21/21, $0,481 |
+| 10 | 7 | Haiku | 21/21, $0,038 | 21/21, $0,069 |
+
+- **Con Sonnet:** 111/117 prove riuscite contro 113/117, con un costo inferiore del 34% ($2,179 contro $3,288).
+- **Con Haiku**, sui set 8-10, Playwright MCP è più affidabile: 69/69 contro 63/69. Colibri costa il 30% in meno ($0,136 contro $0,195).
+  - Dopo le correzioni, la 0.5.14 fa 26/27 sul set 8 e 20/21 sul set 9.
+  - Quelle misure non sono più cieche, perché le correzioni nascono da quei siti.
+- **I 2 fallimenti del set 2** sono un CAPTCHA che PyPI mostra a caso al browser senza finestra.
+
+### Senza browser
+
+La lettura senza browser (WebFetch di Claude Code) è stata misurata solo con Sonnet. Costa meno di tutti, ma sbaglia dove la pagina si disegna con JavaScript o dove bisogna agire (moduli, calendari):
+
+| set | riuscite |
+|---|---|
+| 7 | 7/30 |
+| 8 | 20/27 |
+| 9 | 17/21 |
+| 10 | 15/21 |
+
+### Limiti e trasparenza
+
+- **Set non ciechi:** il set 7 è stato scelto apposta tra i punti deboli segnalati nei commenti. I set 7 e 2 non sono ciechi per la 0.5.14, perché alcune correzioni nascono da lì. Il set 10 è cieco.
+- **Verificatore corretto dopo aver visto i risultati,** sempre allo stesso modo per tutti gli strumenti.
+  - Esempio: i numeri di riga di `grep -n` nell'output di Playwright CLI.
+  - Effetto: 0.5.13 +7 prove, Playwright CLI +3, 0.5.14 +1.
+- **Comandi rifiutati a Playwright CLI: 65.**
+  - 55 erano curl o python, per scaricare i dati senza passare dal browser.
+  - 10 erano costrutti innocui della shell che un utente avrebbe approvato. È un piccolo svantaggio per la CLI.
+- **Una prova di Playwright CLI è rimasta ferma 12 minuti** su un comando in background, dopo aver già trovato la risposta. Nelle tabelle conta il tempo riportato da Claude Code (1,4 s), a favore della CLI.
+- **Una prova della 0.5.14 è stata rifatta** perché il computer era andato in stop a metà.
+- **La 0.5.14 pubblicata aggiunge due piccole correzioni** alla versione misurata: il testo nuovo con `view:"none"` e i pulsanti di calcolo, come "Encrypt", senza conferma. Sono provate con i test, non con un modello.
+- **I siti sono reali:** le pagine cambiano, e alcuni (wheel-size.com, PyPI) a volte mostrano un CAPTCHA.
+
+## Benchmark simulato: 11 metodi
+
+Le sezioni che seguono misurano undici metodi con agenti simulati, su pagine di prova costruite da me.
+
 ## I metodi
 
 | Metodo | Dove si usa | Come lavora nel benchmark |
@@ -140,7 +268,7 @@ La differenza viene da: menu, intestazione e piè di pagina compressi; opzioni d
 
 - **Le pagine di prova le ho costruite io mentre sviluppavo il browser compatto**, sul modello dei portali istituzionali: il mio tool gioca in casa. I difetti dei concorrenti elencati sopra sono comportamenti reali, ma su siti diversi i numeri e gli errori possono cambiare in entrambe le direzioni.
 - Gli strumenti da riga di comando sono favoriti: tutti i comandi di un passo stanno in una sola chiamata Bash, cosa che un agente vero non sempre fa.
-- Gli agenti sono simulati con sequenze scritte a mano: un modello vero può sbagliare di più (più chiamate) o trovare scorciatoie (meno chiamate).
+- Gli agenti sono simulati con sequenze scritte a mano: un modello vero può sbagliare di più (più chiamate) o trovare scorciatoie (meno chiamate). La prova con un modello vero, in cima a questa pagina, misura proprio questo.
 - Con `browse_task` il risultato di T1 dipende dal motore di abbinamento: su questa pagina abbina da solo tutti i 21 dati, ma su pagine con un vocabolario che non conosce farà domande, e ogni domanda costa una chiamata in più (vedi [calibrazione.md](calibrazione.md)).
 - I tempi del browser variano tra un'esecuzione e l'altra, soprattutto per agent-browser CLI (da 4 a 10 secondi in T1 su due esecuzioni).
 - Claude in Chrome può leggere la pagina come testo e fare più azioni per turno, quindi nella pratica sta tra la riga "Screenshot" e quelle degli strumenti a testo; non è misurato direttamente.

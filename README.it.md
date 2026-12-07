@@ -5,7 +5,8 @@
 <h3>🐦 Il browser colibrì per agenti AI — piccolo, veloce, preciso.</h3>
 
 <p><b>Il tuo agente legge le pagine web come poche centinaia di token di testo, non come screenshot o alberi di accessibilità da 5.000 token.</b><br/>
-Stesso compito, misurato: <b>83× meno token</b> degli screenshot · <b>11× meno</b> di Playwright MCP · <b>2× meno</b> di Playwright CLI.</p>
+Stesso compito, misurato: <b>83× meno token</b> degli screenshot · <b>11× meno</b> di Playwright MCP · <b>2× meno</b> di Playwright CLI.<br/>
+Con un modello vero, su 25 compiti in siti reali: <b>dal 68 al 74% più economico</b> di Playwright CLI, con almeno le stesse prove riuscite fuori dai login, che Colibri lascia a te.</p>
 
 <p>
 <b>Ti piace Colibrì? Aiutalo a continuare a volare.</b><br/>
@@ -256,6 +257,36 @@ Stesse pagine, stessi compiti, **11 metodi**. Tutti hanno completato tutti i com
 
 > **Nota onesta.** Le pagine di prova sono nate insieme a Colibri, sul modello dei portali della pubblica amministrazione: gioca in casa. I numeri dei concorrenti sono reali, ma su altri siti i risultati possono cambiare in entrambe le direzioni. Contro i migliori strumenti da riga di comando la differenza è di circa **2×**, non 11×. Le prove su altri siti sono benvenute nelle [Issues](https://github.com/t4zxxx1/colibri-mcp/issues).
 
+### Con un modello vero, su siti reali
+
+Le tabelle qui sopra usano agenti simulati. Per questo ho fatto decidere ogni passo anche a un modello vero:
+- **Prova:** Claude Code senza interfaccia con Claude Sonnet 5.5 e Claude Haiku 5.5, 25 compiti su siti reali, 3 prove ciascuno.
+- **Ordine:** stesso giorno, strumenti a turno.
+- **Costo:** quello riportato da Claude Code, cache compresa. Conta anche il ragionamento con cui il modello decide cosa fare.
+
+| 75 prove per strumento | Colibri 0.5.13 | **Colibri 0.5.14** | Playwright CLI 0.1.25 |
+|---|---|---|---|
+| Sonnet 5.5: riuscite · costo | 62/75 · $1,871 | **72/75 · $1,234** | 74/75 · $4,822 |
+| Haiku 5.5: riuscite · costo | 60/75 · $0,171 | **70/75 · $0,136** | 72/75 · $0,419 |
+
+- **Contro Playwright CLI** (con la sua skill ufficiale caricata):
+  - costo: **-74% con Sonnet, -68% con Haiku**;
+  - tempo: dal 35 al 39% in meno.
+- **Prove riuscite:** Playwright CLI ne risolve 2 in più per modello, tutte di login. Colibri lascia il login a te per scelta: non scrive mai le password.
+  - Senza il compito di login: 72/72 contro 71/72 con Sonnet, 70/72 contro 69/72 con Haiku.
+- **Contro la 0.5.13:** 10 prove riuscite in più con ogni modello. Costo -34% con Sonnet e -20% con Haiku.
+
+> **Nota onesta.** Questi risultati hanno dei limiti:
+> - Uno dei tre set di compiti è nato dai punti deboli segnalati nei commenti all'articolo su dev.to.
+> - Due set non sono ciechi per la 0.5.14, perché alcune correzioni nascono da lì.
+> - Il verificatore è stato corretto dopo i risultati, allo stesso modo per tutti gli strumenti.
+>
+> Sui set ciechi contro Playwright MCP il quadro è misto:
+> - **Sonnet:** Colibri costa il 34% in meno, con 111/117 prove riuscite contro 113/117.
+> - **Haiku:** Playwright MCP ne risolve di più, 69/69 contro 63/69.
+>
+> Tabelle complete, fallimenti controllati a mano e tutte le modifiche al verificatore sono in [docs/benchmark.md](docs/benchmark.md).
+
 <div align="right"><a href="#top">↑ torna su</a></div>
 
 ---
@@ -481,13 +512,13 @@ Colibri trova da solo il Chrome aperto e sceglie la scheda in primo piano. Se ca
 <details>
 <summary><b>Perché non usare semplicemente Playwright MCP o Playwright CLI?</b></summary>
 
-Sono ottimi strumenti generici. Colibri è più specifico e più economico per navigare e compilare moduli: le pagine tornano come righe compatte invece che come albero di accessibilità completo, molti passi stanno in una chiamata e dopo un'azione ricevi solo le differenze. Sugli stessi compiti sono circa 11× meno contesto di Playwright MCP e circa 2× meno di Playwright CLI ([numeri](#benchmark)). In più Colibri funziona anche nei client senza terminale (Claude Desktop, Cursor, VS Code), dove uno strumento da riga di comando non può girare.
+Sono ottimi strumenti generici. Colibri è più specifico e più economico per navigare e compilare moduli: le pagine tornano come righe compatte invece che come albero di accessibilità completo, molti passi stanno in una chiamata e dopo un'azione ricevi solo le differenze. Sugli stessi compiti sono circa 11× meno contesto di Playwright MCP e circa 2× meno di Playwright CLI ([numeri](#benchmark)). Con un modello vero su siti reali, Colibri 0.5.14 è costato dal 68 al 74% in meno di Playwright CLI. Playwright CLI ha risolto 2 prove in più per modello, tutte di login. In più Colibri funziona anche nei client senza terminale (Claude Desktop, Cursor, VS Code), dove uno strumento da riga di comando non può girare.
 </details>
 
 <details>
 <summary><b>Come aggiorno o blocco una versione?</b></summary>
 
-`npx -y @t4zxxx1/colibri-mcp` scarica sempre l'ultima versione da npm. Per fissarne una usa `@t4zxxx1/colibri-mcp@0.5.13`; per seguire `main` prima di una release usa `github:t4zxxx1/colibri-mcp`. Su Claude Desktop scarica il nuovo `.mcpb` dalle [Release](https://github.com/t4zxxx1/colibri-mcp/releases).
+`npx -y @t4zxxx1/colibri-mcp` scarica sempre l'ultima versione da npm. Per fissarne una usa `@t4zxxx1/colibri-mcp@0.5.14`; per seguire `main` prima di una release usa `github:t4zxxx1/colibri-mcp`. Su Claude Desktop scarica il nuovo `.mcpb` dalle [Release](https://github.com/t4zxxx1/colibri-mcp/releases).
 </details>
 
 <details>

@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="it">
+<head><meta charset="utf-8"><title>Calcolo 0514f</title>
+<style>.suggestions{position:absolute;background:#fff;border:1px solid #999;width:300px}.suggestions div{padding:3px;cursor:default}
+.results{margin-top:900px}</style></head>
+<body>
+<main>
+<h1>Calcolo codice</h1>
+<!-- come codicefiscale.com: menu di soli numeri (mese 01-12), luogo con suggerimenti in div semplici senza ruolo -->
+<form id="f" onsubmit="return false">
+  <p><label for="cognome">Cognome</label> <input id="cognome"></p>
+  <p>Data di nascita
+    <select id="g" aria-label="Giorno di nascita"><option value="">Giorno</option></select>
+    <select id="m" aria-label="Mese di nascita"><option value="">Mese</option></select>
+    <select id="a" aria-label="Anno di nascita"><option value="">Anno</option></select></p>
+  <p><label for="mn">Mese (nome)</label> <select id="mn"><option value="">--</option><option>Gennaio</option><option>Febbraio</option><option>Marzo</option><option>Aprile</option><option>Maggio</option><option>Giugno</option><option>Luglio</option><option>Agosto</option><option>Settembre</option><option>Ottobre</option><option>Novembre</option><option>Dicembre</option></select></p>
+  <p><label for="unit">Unita'</label> <select id="unit" size="6"><option>meter [m]</option><option>kilometer [km]</option><option>mile [mi, mi(Int)]</option><option>mile (statute) [mi, mi (US)]</option><option>nautical mile (UK) [NM (UK)]</option><option>yard [yd]</option><option>foot [ft]</option></select></p>
+  <p><label for="comune">Luogo di nascita</label> <input id="comune" autocomplete="off" placeholder="Scrivi il luogo"></p>
+  <div id="sg" class="suggestions" hidden></div>
+  <p><button id="calc" type="button">Calcola</button></p>
+  <p><label for="out">Risultato</label> <input id="out" readonly></p>
+</form>
+<div class="results"><div>NAPOLI - NA (risultato lontano, da non scegliere)</div></div>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const pad = (n) => String(n).padStart(2, '0');
+for (let i = 1; i <= 31; i++) $('#g').add(new Option(pad(i), pad(i)));
+for (let i = 1; i <= 12; i++) $('#m').add(new Option(pad(i), pad(i)));
+for (let i = 1900; i <= 2026; i++) $('#a').add(new Option(String(i), String(i)));
+const COMUNI = ['NAPOLI - NA', 'NAPOLI (ISOLA) - XX', 'NAVE - BS', 'NARDO - LE'];
+const sg = $('#sg');
+$('#comune').addEventListener('input', (e) => {
+  const q = e.target.value.trim().toUpperCase();
+  const hits = q.length >= 2 ? COMUNI.filter((c) => c.startsWith(q)) : [];
+  sg.innerHTML = hits.map((c) => `<div><b>${c.slice(0, q.length)}</b>${c.slice(q.length)}</div>`).join('');
+  sg.hidden = !hits.length;
+});
+sg.addEventListener('click', (e) => { const d = e.target.closest('.suggestions > div'); if (d) { $('#comune').value = d.textContent; sg.hidden = true; $('#comune').dataset.ok = '1'; } });
+$('#calc').addEventListener('click', () => {
+  const ok = $('#comune').dataset.ok === '1';
+  $('#out').value = ok ? `${$('#cognome').value.toUpperCase()}-${$('#g').value}-${$('#m').value}-${$('#a').value}-${$('#mn').value}-${$('#comune').value}` : 'LUOGO NON SCELTO DALLA LISTA';
+});
+</script>
+</body>
+</html>

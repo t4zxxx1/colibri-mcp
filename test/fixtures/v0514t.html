@@ -1,0 +1,10 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Tryit</title></head>
+<body><h1>Editor</h1><button id="run">Run</button>
+<div id="fast-cmp-root" style="position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:50">
+<form id="fast-cmp-form" onsubmit="event.preventDefault()" style="background:#fff;margin:80px;padding:20px">
+<p>Utilizziamo cookie e altre tecnologie.</p>
+<div class="fast-cmp-btn-wrap"><button type="submit" id="rej" onclick="document.getElementById('fast-cmp-root').remove()">Rifiutare</button></div>
+<div class="fast-cmp-btn-wrap"><button type="submit" id="acc" onclick="document.body.dataset.acc=1;document.getElementById('fast-cmp-root').remove()">Accettare</button></div>
+</form></div>
+</body></html>

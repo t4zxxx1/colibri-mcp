@@ -5,7 +5,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import * as P from './page-script.js';
 import { renderView, renderDiff, shortUrl, readCover } from './render.js';
-import { PRESETS, fold, fieldsFrom, groundParam, assign, decide, chooseOption, valueKind, formatDateFor, truthy, extractField, similarity, choice, optionScore, parseDateTime, monthOf } from './engine.js';
+import { PRESETS, fold, fieldsFrom, groundParam, assign, decide, chooseOption, valueKind, formatDateFor, truthy, extractField, similarity, choice, optionScore, parseDateTime, monthOf, splitList } from './engine.js';
 
 const pct = (p) => Math.round(p * 100) + '%';
 const firstLine = (e) => String((e && e.message) || e).split('\n')[0].replace(/^\w+Error: /, '').slice(0, 200);
@@ -156,6 +156,28 @@ async function fillOne(S, page, snap, st, ctx) {
     return { ok: true, id: r.choice, note: r.confidence < 0.97 ? `"${p.key}" → ${r.choice} "${r.data.name}" ${pct(r.confidence)}` : '' };
   }
   if (f.kind === 'dateparts') return fillDateParts(S, page, snap, st);
+  // gruppo di caselle: si spuntano esattamente quelle elencate ("Sports, Music"), le altre si tolgono
+  if (f.kind === 'checks') {
+    const boxes = f.items.map((x) => item(x.id) || x);
+    const want = new Set();
+    for (const part of splitList(p.value)) {
+      const r = choice(boxes.map((b) => ({ key: b.id, logit: 8 * optionScore(part, b.name), data: b })), { none: 4 });
+      if (decide(r, ctx.preset) !== 'act') return { ask: `? "${p.key}": "${part}" non corrisponde a nessuna casella (${boxes.slice(0, 8).map((b) => `${b.id} "${b.name}"`).join(' · ')})` };
+      want.add(r.choice);
+    }
+    const ids = [];
+    for (const b of boxes) {
+      const on = want.has(b.id);
+      if (on === !!b.checked) continue;
+      if (on && b.s === 'c' && !ctx.allowIrrev) return { ask: `? "${p.key}" → ${b.id} "${b.name}" !c: serve l'ok dell'utente, poi ripeti con confirm: true` };
+      snap = await S.freshSnap(snap, page);
+      await S.step('check', { check: b.id, on, confirm: true }, snap, page);
+      ids.push(b.id);
+    }
+    const names = boxes.filter((b) => want.has(b.id)).map((b) => b.name);
+    const same = names.map(fold).join('|') === splitList(p.value).map(fold).join('|');
+    return { ok: true, id: ids[0] || boxes[0].id, ids, note: same ? '' : `"${p.key}" → ${names.join(', ')}` };
+  }
   const it = item(f.id) || f.item;
   if (!it) return { error: `${f.id} non piu' presente` };
   if (it.s === 'x') return { error: `!x ${it.id} "${it.name}": campo riservato, lo inserisce l'utente nella finestra` };
@@ -173,6 +195,19 @@ async function fillOne(S, page, snap, st, ctx) {
       let cur = it;
       if (cur.flags.includes('off') || !(cur.gx && cur.gx.opts && cur.gx.opts.some((o) => optionScore(p.value, o) >= 0.6))) ({ it: cur, snap } = await waitOptions(S, page, it.id, p.value));
       const opts = (cur && cur.gx && cur.gx.opts) || [];
+      // menu a scelta multipla: un'opzione per ogni valore dell'elenco
+      if (cur && cur.gx && cur.gx.multi) {
+        const whole = chooseOption(String(p.value), opts);
+        const parts = decide(whole, ctx.preset) === 'act' ? [String(p.value)] : splitList(p.value);
+        const chosen = [];
+        for (const part of parts) {
+          const r = chooseOption(part, opts);
+          if (decide(r, ctx.preset) !== 'act') return { ask: `? "${p.key}": "${part}" in ${it.id} "${it.name}": ${r.probs.slice(0, 3).map((x) => (x.key === null ? `nessuna ${pct(x.p)}` : `"${x.data}" ${pct(x.p)}`)).join(' · ')}` };
+          chosen.push(opts[r.choice]);
+        }
+        await S.step('select', { select: it.id, option: chosen }, snap, page);
+        return { ok: true, id: it.id, note: chosen.map(fold).join('|') !== parts.map(fold).join('|') ? `"${p.key}" → ${it.id} ="${chosen.join(', ')}"` : '' };
+      }
       const r = chooseOption(String(p.value), opts);
       if (decide(r, ctx.preset) !== 'act') return { ask: `? "${p.key}"=${shown} in ${it.id} "${it.name}": ${r.probs.slice(0, 3).map((x) => (x.key === null ? `nessuna ${pct(x.p)}` : `"${x.data}" ${pct(x.p)}`)).join(' · ')}` };
       await S.step('select', { select: it.id, option: opts[r.choice] }, snap, page);
@@ -180,6 +215,29 @@ async function fillOne(S, page, snap, st, ctx) {
       return { ok: true, id: it.id, note: fold(chosen) !== fold(p.value) ? `"${p.key}" → ${it.id} "${it.name}" ="${chosen}"${r.confidence < 0.97 ? ' ' + pct(r.confidence) : ''}` : '' };
     }
     case 'combo': {
+      const parts = it.gx && it.gx.multi ? splitList(p.value) : [];
+      if (parts.length > 1) {
+        const got = [];
+        for (const part of parts) {
+          snap = await S.freshSnap(snap, page);
+          const cur = snap.items.find((i) => i.id === it.id) || it;
+          const r = await fillOne(S, page, snap, { ...st, p: { ...p, value: part, pick: undefined }, f: { ...f, item: { ...cur, gx: { ...cur.gx, multi: false } } } }, ctx);
+          if (!r.ok) return r;
+          got.push(part);
+        }
+        return { ok: true, id: it.id, note: '' };
+      }
+      // menu disegnato senza casella di testo (Choices.js, listbox): si apre e si sceglie l'opzione, non si scrive
+      const typable = await page
+        .evaluate((id) => {
+          const e = window.__cb && window.__cb.byId.get(id);
+          return !e || /^(INPUT|TEXTAREA)$/.test(e.tagName) || e.isContentEditable;
+        }, it.id)
+        .catch(() => true);
+      if (!typable) {
+        await S.step('select', { select: it.id, option: String(p.value) }, snap, page);
+        return { ok: true, id: it.id, note: '' };
+      }
       await S.step('type', { type: it.id, text: String(p.value) }, snap, page);
       const sug = await suggestions(S, page);
       // un popup lasciato aperto nasconde gli altri campi: lo si chiude (Esc) quando non si sceglie nulla
@@ -241,7 +299,30 @@ async function fillOne(S, page, snap, st, ctx) {
         text = t2;
       }
       const r = await S.step('fill', { fill: it.id, text }, snap, page);
-      const note = r && r.note ? r.note : '';
+      // un calendario aperto dal campo copre il resto del modulo: si chiude come farebbe l'utente (Esc nel campo, poi Tab,
+      // poi un clic fuori) e si controlla che la data scritta resti
+      let shut = '';
+      const now = await S.collect();
+      if (now.modal && now.modal !== snap.modal) {
+        const h = await S.handle(it).catch(() => null);
+        const ways = [
+          async () => { if (h) await h.focus().catch(() => {}); await page.keyboard.press('Escape'); },
+          async () => { if (h) await h.focus().catch(() => {}); await page.keyboard.press('Tab'); },
+          async () => page.mainFrame().evaluate(() => { for (const t of ['mousedown', 'mouseup', 'click']) document.body.dispatchEvent(new MouseEvent(t, { bubbles: true })); }),
+        ];
+        for (const way of ways) {
+          await way().catch(() => {});
+          await S.settle(page, 1500, 100, 120);
+          const again = await S.collect();
+          if (!again.modal || again.modal === snap.modal) {
+            const v = again.items.find((i) => i.id === it.id);
+            shut = v && v.value !== undefined && fold(v.value) !== fold(text) ? ` (dopo la chiusura del calendario il campo mostra "${v.value}")` : '';
+            break;
+          }
+        }
+        if (h) await h.dispose().catch(() => {});
+      }
+      const note = (r && r.note ? r.note : '') + shut;
       return { ok: true, id: it.id, fill: true, note: note || (conv ? `"${p.key}" → ${it.id} "${it.name}"${conv}` : '') };
     }
   }
@@ -254,7 +335,21 @@ export async function runTask(S, a) {
   const head = [];
   const asks = [];
   const notes = [];
-  if (a.url) {
+  // stessa pagina gia' aperta (anche con i campi compilati a mano): non si ricarica, altrimenti si perde quanto gia' scritto
+  const same = (x, y) => {
+    try {
+      const k = (v) => {
+        const z = new URL(v);
+        return z.origin + z.pathname.replace(/\/+$/, '') + z.search;
+      };
+      return k(x) === k(y);
+    } catch {
+      return false;
+    }
+  };
+  if (a.url && page.url() !== 'about:blank' && same(S.checkUrl(a.url), page.url())) {
+    notes.push('pagina gia\' aperta: non ricaricata, i campi gia\' compilati restano');
+  } else if (a.url) {
     const u = S.checkUrl(a.url);
     await page.goto(u, { waitUntil: 'domcontentloaded', timeout: 30000 });
     await S.settle(page, 8000, 250, 300);
@@ -319,13 +414,22 @@ export async function runTask(S, a) {
     toGround.push(p);
   }
   const { acts, asks: unsure, taken } = assign(toGround, fields, { memory, preset, fixed });
-  for (const [p, r, extra] of unsure) {
+  const startIds = new Set(snap.items.filter((i) => !i.flags.includes('off')).map((i) => i.id));
+  const later = [];
+  const questionFor = ([p, r, extra]) => {
     let q = question(p, r, extra, taken);
     // un pulsante a tendina col nome del parametro (es. l'ora di Trenitalia) non e' un campo: si indica come aprirlo
     const key = fold(p.key);
     const dd = key && snap.items.find((i) => /^(btn|clk)$/.test(i.role) && i.flags.includes('col') && fold(i.name).includes(key));
     if (dd) q += ` · ${dd.id} "${dd.name}" e' una tendina, non un campo: usa before:[{"click":"${dd.id}"},{"click":"<opzione>"}]`;
-    asks.push(q);
+    return q;
+  };
+  // un parametro senza campo sicuro puo' riguardare un campo che compare solo dopo gli altri (Citta' dopo Stato):
+  // si riprova alla fine sui campi nuovi; i dubbi veri tornano come domande
+  for (const u of unsure) {
+    const best = u[1] && u[1].probs ? u[1].probs.find((x) => x.key !== null) : null;
+    if (u[1] && u[1].choice === null && !(best && best.p >= 0.3)) later.push(u);
+    else asks.push(questionFor(u));
   }
   const order = new Map(snap.items.map((it, i) => [it.id, i]));
   const firstId = (f) => (f.kind === 'dateparts' ? f.parts[0].it.id : f.id);
@@ -365,6 +469,35 @@ export async function runTask(S, a) {
     }
     page = S.page;
   }
+  if (later.length) {
+    let left = later;
+    if (ok) {
+      snap = await S.collect();
+      const isNew = (f) => (f.items ? f.items.every((i) => !startIds.has(i.id)) : f.kind === 'dateparts' ? f.parts.every((x) => !startIds.has(x.it.id)) : !startIds.has(f.id));
+      const pool = fieldsFrom(snap.items, snap.regions).filter(isNew);
+      if (pool.length) {
+        const r2 = assign(later.map(([p]) => p), pool, { memory, preset });
+        left = r2.asks;
+        for (const st of r2.acts) {
+          try {
+            snap = await S.freshSnap(snap, page);
+            const r = await fillOne(S, page, snap, st, ctx);
+            if (r.ask) asks.push(r.ask);
+            else if (r.error) errors.push(`✗ "${st.p.key}": ${r.error}`);
+            else {
+              ok++;
+              touched.set(r.id, 'fill');
+              notes.push(r.note || `"${st.p.key}" → ${st.f.id} "${st.f.name}" (comparso dopo gli altri campi)`);
+            }
+          } catch (e) {
+            errors.push(`✗ "${st.p.key}" → ${st.f.id}: ${firstLine(e)}`);
+          }
+          page = S.page;
+        }
+      }
+    }
+    for (const u of left) asks.push(questionFor(u));
+  }
   saveMemory(S, host, learned);
   if (params.length) head.push(`parametri: ${ok}/${params.length} impostati${asks.length ? `, ${asks.length} da chiarire` : ''}${errors.length ? `, ${errors.length} errori` : ''}`);
 
@@ -385,7 +518,9 @@ export async function runTask(S, a) {
       let it;
       if (t === true) {
         const btns = snap.items.filter((i) => i.role === 'btn' && i.inForm && !(snap.regions[i.reg] && snap.regions[i.reg].low));
-        const r = choice(btns.map((b) => ({ key: b.id, logit: 3 + (b.s === 'c' ? 0.5 : 0) + (/(avanti|invia|conferm|next|submit|send|continua|prosegui|suivant|enviar|weiter)/.test(fold(b.name)) ? 2 : 0) - (/(annulla|cancel|reset|azzera|bozza|indietro|back)/.test(fold(b.name)) ? 3 : 0), data: b })), { none: 2 });
+        // pulsante d'invio vero (type=submit) e nomi da calcolatore/ricerca contano: "Calculate Duration" non e' alla pari
+        // con i pulsanti "Select date" del calendario accanto ai campi
+        const r = choice(btns.map((b) => ({ key: b.id, logit: 3 + (b.s === 'c' ? 0.5 : 0) + (b.sub ? 2 : 0) + (/(avanti|invia|conferm|next|submit|send|continua|prosegui|suivant|enviar|weiter|calcol|calcul|comput|convert|cerca|search|trova|find|mostra|show|go\b|vai\b|berechn|rechercher|buscar|suchen)/.test(fold(b.name).replace(/^[^a-z0-9]+/, '')) ? 2 : 0) - (/(annulla|cancel|reset|azzera|bozza|indietro|back|select date|scegli data|calendar|calendario)/.test(fold(b.name)) ? 3 : 0), data: b })), { none: 2 });
         it = r.data;
         if (!it || decide(r, preset) !== 'act') {
           blocked = `invio: pulsante incerto (${r.probs.slice(0, 3).map((x) => (x.key ? `${x.key} "${x.data.name}" ${pct(x.p)}` : `nessuno ${pct(x.p)}`)).join(' · ')})`;
@@ -486,9 +621,9 @@ export async function runTask(S, a) {
   const cover = view === 'auto' ? readCover(readText) : null;
   if (cover && (navigated || after.modal !== startModal)) {
     // l'esito e' gia' nella lettura: della pagina bastano intestazione e conteggi
-    body = (navigated ? 'pagina cambiata\n' : '') + renderView(after, { url: page.url(), tabs: S.tabs(), rows: false });
+    body = (navigated ? 'pagina cambiata\n' : '') + renderView(after, { url: page.url(), tabs: S.tabs(), rows: false, fullUrl: navigated });
   } else if (view === 'full' || (view === 'auto' && (navigated || after.modal !== startModal))) {
-    body = (navigated ? 'pagina cambiata\n' : '') + renderView(after, { url: page.url(), tabs: S.tabs(), max: S.cfg.maxItems });
+    body = (navigated ? 'pagina cambiata\n' : '') + renderView(after, { url: page.url(), tabs: S.tabs(), max: S.cfg.maxItems, fullUrl: navigated });
   } else if (view === 'auto') {
     let fresh = [];
     try {

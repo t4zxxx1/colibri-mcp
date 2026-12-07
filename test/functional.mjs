@@ -182,7 +182,8 @@ ok(has(r.text, 'campo password') && has(r.text, 'pwd "Password" !x'), 'pagina di
 r = await c.call('browse_do', { steps: [{ fill: 'Password', text: 'segreta' }] });
 ok(has(r.text, 'BLOCCATO'), 'password mai compilabile', r.text);
 r = await c.call('browse_do', { steps: [{ fill: 'Codice fiscale', text: 'RSSMRA80A01F839X' }, { press: 'Enter', target: 'Codice fiscale' }] });
-ok(has(r.text, 'ok 1/2') && has(r.text, 'Enter invia il modulo'), 'Enter che invia un modulo richiede conferma', r.text);
+// 0.5.14: Enter non ferma piu' i passi; il tasto arriva al campo (calendari, menu) ma l'invio del modulo !c e' soppresso
+ok(has(r.text, 'ok 2/2') && has(r.text, 'invio del modulo soppresso') && !has(r.text, 'pagina cambiata'), 'Enter in un modulo !c: tasto premuto, invio soppresso senza conferma', r.text);
 r = await c.call('browse_open', { url: base + '/elenco.html' });
 r = await c.call('browse_do', { steps: [{ fill: 'Cerca per titolo o azienda', text: 'Lean' }, { press: 'Enter' }] });
 ok(has(r.text, 'ok 2/2'), 'Enter in campo di ricerca consentito', r.text);

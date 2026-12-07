@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Tablets</title><style>.item{height:120px;border-bottom:1px solid #ccc}</style></head>
+<body>
+<header><nav><a class="btn" onclick="document.title = 'MENU APERTO'">More</a></nav></header>
+<h1>Computers / Tablets</h1>
+<p><a href="#r">Castle dell'Ovo, Piazzetta Marinari, Pizzofalcone, San Ferdinando, Municipalità 1, Napoli, Campania, 80132, Italia</a></p>
+<div id="list"></div>
+<a class="btn btn-primary ecomerce-items-scroll-more">More</a>
+<script>
+let n = 0;
+const add = (k) => { for (let i = 0; i < k; i++) { n++; const d = document.createElement('div'); d.className = 'item'; d.textContent = 'Tablet ' + n + ' · $' + (50 + n); list.append(d); } };
+add(6);
+document.querySelector('.ecomerce-items-scroll-more').addEventListener('click', (e) => setTimeout(() => { add(5); if (n >= 21) e.target.remove(); }, 300));
+</script></body></html>

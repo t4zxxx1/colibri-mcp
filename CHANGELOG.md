@@ -1,5 +1,107 @@
 # Changelog
 
+## 0.5.14
+
+**Fixes from tests with a real model.** Claude Sonnet 5.5 and Claude Haiku 5.5 ran through Claude Code headless on real sites, 3 runs per task, across ten task sets. The blind sets were frozen before testing the version they measure.
+
+Final side-by-side on 25 tasks, same day, 75 runs per tool and model:
+
+| | 0.5.13 | 0.5.14 | Playwright CLI 0.1.25 |
+|---|---|---|---|
+| Sonnet 5.5: solved · cost | 62/75 · $1.871 | 72/75 · $1.234 | 74/75 · $4.822 |
+| Haiku 5.5: solved · cost | 60/75 · $0.171 | 70/75 · $0.136 | 72/75 · $0.419 |
+
+- Every run that Playwright CLI solved and 0.5.14 did not is a login. Colibri leaves logins to the user.
+- 0.5.14 adds two small fixes to the measured build (new text with `view:"none"`, computation buttons without confirmation). They are covered by tests but not measured with a model.
+- Full tables and limits: [docs/benchmark.md](docs/benchmark.md).
+
+**Smaller models (found running the same tasks with Claude Haiku 5.5)**
+- Steps written in non-standard shapes are understood instead of arriving empty: `"click:e18"` as a string, `{"name":"click","target":"e18"}`, `{"action":"wait","ms":1000}`, `{"type":"fill","target":"e5","text":"…"}`. A step with only a target (`{"name":"Search","role":"button"}`) is a click, or a fill/select when it carries `text`/`option`; when it comes right before an action on an element it is only a note and is skipped (no double click on a checkbox). The reply shows the rewritten steps and the right form once. With Haiku 5.5 these shapes caused 42 step errors in 99 runs on the blind sets 2-6.
+- Targets accept ARIA/Playwright role names (`button`, `radio`, `checkbox`, `textbox`, `combobox`…) as well as Colibri's (`btn`, `rad`, `chk`…).
+- A short value appearing on its own after an action (`» 15 - 50`) is shown with its label (`» Gender : Female | Age : 15 - 50`): Haiku reported only the number.
+- `find` on a heading without numbers followed by a line without numbers (`Downloads | Full stats →`) adds the first line with a number just below (`| Total 10.1B`), on the open page and with `url`. Haiku took "Current version 379.7M" as the total downloads.
+- A human-verification wall inside a normal site layout (header and footer with many links, main content only "Verifica di essere un umano") is recognized as a verification (Open Library); before, the model spent four calls finding out.
+
+**Frames and consent banners (found on the seventh blind set, built from the dev.to comments)**
+- The automatic rejection of non-essential cookies also works on consent banners of CMPs inside their own iframe without "cookie"/"consent" in their ids (`fast-cmp-form` on w3schools); before, the "Rifiutare" button was `!c` and covered the page, and Haiku stopped to ask the user. The click happens after the function returns, so a banner iframe that removes itself still reports what was done.
+- A submission inside an iframe (the result panel of a "try it" editor) now shows the new page of the iframe in the diff (`» iframe iframeResult (…/action_page.php?fname=Mario…): … fname=Mario&lname=Rossi`), and `read:"text"` of the whole page includes the text of large visible iframes (not ads, consent or verification frames). Before, Sonnet had to read the result from a screenshot.
+
+**Dialogs, dependent menus, infinite lists (found on the seventh blind set, built from the dev.to comments)**
+- `{"dialog":"accept","text":"…","confirm":true}` types the text into the next JavaScript prompt; the reply says `finestra prompt "…" -> accettata con il testo "…"`. Before there was no way to answer a prompt: Sonnet 5.5 and Haiku 5.5 both failed 3 of 3 on the-internet's JS prompt while Playwright passed. The text is also accepted as `value`, `prompt`, `answer`, `promptText` or in place of `accept`. A prompt accepted without text says how to write one.
+- Consent banners with no reject button (Google Funding Choices: only "Acconsento" and "Gestisci le opzioni") are handled like a person would: options opened, any consent ticked by the page unticked, "Conferma le scelte" clicked (`cookie: rifiutati i non necessari (Gestisci le opzioni → Conferma le scelte, nessun consenso)`). Legitimate-interest switches are left as the page set them. Before, Haiku stopped to ask the user 2 times out of 3 on wheel-size.com.
+- An action on a disabled menu or field (one that depends on the previous choice: make → year → model) checks the element's live state and waits up to 8 s for it to become enabled, saying how long it took; if it stays disabled the error says so plainly instead of a 4 s click timeout. A disabled button still fails at once.
+- `waitFor` reports the line it saw (`visto "It's enabled!"`): a message that disappears before the end of the steps still leaves evidence. Haiku had reported the message from memory.
+- `scroll:"all"` loads an infinite list to the end in one step: scroll to the bottom while the page grows, then press a visible "Load more" / "Mostra altri" button, stop after two rounds without growth (cap 60 rounds or 90 s). quotes.toscrape.com/scroll: 100 quotes in 5.7 s; webscraper.io laptops: 117 in 21.7 s. Before, models wrote their own loops (Haiku hit the 60-call script limit).
+- `read` with a selector matching many elements keeps the last 3 rows when the list is cut (`… righe 15-97 omesse (offset:262)` then rows 98-100): "the last one" is usually what was asked.
+- Steps with the value in the action and the element in `name`/`target` (`{"name":"yearsel1","select":"2022"}`, `{"target":"e5","fill":"Mario"}`, `{"name":"Invia","click":true}`) are swapped; `"select:e18+2022"` and `{"type":"focus","text":"…"}` after a target-only step are understood.
+
+**From the eighth blind set**
+- A submission inside an iframe shows the iframe's new page with any `view` (also `"full"`), not only in the diff; `read:"text"` with `selector:"body"` includes large iframes like the plain read. Sonnet had to take a screenshot once.
+- Links without `href` styled as buttons (`<a class="btn">More</a>` with a script handler) are listed; before, webscraper.io's "More" button did not appear at all and Haiku clicked it by screen coordinates.
+- `scroll:"all"` also presses a bare "More" / "Altri" button when it sits in the lower part of the page and outside the navigation (the "More" menu of the site header is never touched). webscraper.io tablets: 21 items in 5.4 s.
+- Long element names whose cut part contains numbers keep the start and the end (`"Castle dell'Ovo, Piazzetta Marinari, Pizzofal … 80132, Italia"`): the postcode at the end of an OpenStreetMap result was cut away and Haiku reported it as missing 2 times out of 3.
+- A script that uses `document`/`window` says that scripts run outside the page and points to `colibri.do`/`text`/`tables` and `scroll:"all"`.
+- `{"name":"scroll"}`, `{"name":"wait"}`, `{"name":"back"}` (exact lowercase) are the verb, not a click on an element with that name.
+- Consent banners whose buttons are plain `div`s (Snigel CMP on rapidtables.com: "Personalizza le scelte" → "Salva le preferenze") are handled too; before, the banner covered the calculator with no button Colibri could see, and Haiku clicked through it with `force`.
+- Symbols in front of a button's text (`= Calculate`, `» Avanti`) no longer hide what it does: `= Calculate` was `!c` and cost Haiku a confirmation round.
+- `browse_task` with `submit:true` prefers the form's real submit button and calculator/search names ("Calculate Duration") over the calendar buttons beside the date fields ("Select date"); before, it stopped as "pulsante incerto" on timeanddate.com and Haiku answered from its own count (2 runs out of 3).
+- `select` with a unit written with its abbreviation (`"mile [mi]"`) picks the option with the same name once the bracket is removed (`"mile [mi, mi(Int)]"`) instead of failing; Haiku then picked the US survey mile from the list of similar options and reported 16.0934722 km.
+- `scroll:"all"` says how many repeated items the list has and which selector reads them (`100 elementi ripetuti "div.quote"`): Haiku had counted lines containing "by " and reported 106 quotes.
+- A step that leads to a short result page (few elements: "Submitted Form Data", confirmations) shows the beginning of its text in the reply (`testo: Submitted Form Data | Your input was received as: | fname=Mario&lname=Rossi`).
+- From the ninth blind set (auto-data.net, comuni-italiani.it) and from set 8 measured again with the frozen v11:
+  - `find` lists the few same-kind siblings of a found link that do not contain the word (`Panda III … · accanto: Pandina (2024 – )`), and adds the ref of found links and buttons (`Comune di Pozzuoli (NA) - Italia: Informazioni [f1e14]`); lines of script code that ended up in the page text are skipped. With Haiku, Colibri failed auto-data.net 3 runs out of 3 (Playwright 3 out of 3): "Pandina" does not contain "Panda", and only Playwright showed the whole block.
+  - `filter` with few matches (8 or fewer) also shows the one or two items of the same kind squeezed between two matches; a filter written as a regular expression (`Comune di Pozzuoli \(NA\)`) matches as plain text.
+  - A link's `title` attribute counts as its name when no visible text matches (`"Fiat Pandina"` for the link `Pandina (2024 – )`).
+  - A full-screen ad (Google `#goog_rewarded` / `#google_vignette`, "Advertisement") is not treated as the page's dialog, so its elements stay listed; a link it covers is opened by its address.
+  - `browse_read` with `url` and `browse_open` read the final page when a site answers 428/403/429 with a check page that writes a cookie and reloads by itself (comuni-italiani.it); before, the read failed with "HTTP 428".
+  - `browse_search` with `site` keeps only results from that site; when the engine ignores `site:` it says so and points to the site's own search. Haiku had received a Chinese forum and YouTube for `site:comuni-italiani.it`.
+  - `{"name":"e2"}` followed by `{"type":"type","text":"…"}` types into e2.
+  - Fixed a v11 regression: the consent banner on W3Schools (fast-cmp) was reported as rejected but stayed open in 6 runs out of 6, because the click went to the `div` around the "Rifiutare" button. Real buttons now come before `div`/`span` leaves, and the click is retried while the banner stays open. A reject button in a consent form no longer asks for confirmation.
+- With `view:"none"`, a click or key press that makes text appear on the same page (a result panel) still reports it in one line (`testo nuovo: COLIBRIBROWSER | pbyvoev oebjfre`). On dcode.fr Haiku had asked for no view and then read the result from a screenshot.
+- Computation buttons in a form (encrypt, decrypt, encode, decode, translate, solve, simplify, format…) no longer ask for confirmation, like "Calculate" and "Convert" before them.
+- An inner panel that the page itself scrolled down (RockAuto's catalog tree, opened on the chosen model) is listed from the part in view; what is above it, out of view, is counted in `[nascosti N in riquadro scorrevole…]` and shown with `scope:"all"` or `filter`. Before, the list started at the top of the panel (makes A, B…) and the engines of the chosen model came after hundreds of rows: with Sonnet 5.5, 5 runs out of 6 with Colibri (v9 and v10) and 2 out of 3 with Playwright left out the third engine.
+
+**Forms**
+- Fields without a `<label for>` get their name from the layout: the text in the column beside them (`text "Email (name@example.com)"` instead of `"name@example.com"`). With two fields in the same row ("Name": first and last) the placeholder wins. An explicit `title` still wins over the layout.
+- React-select style comboboxes: name from the drawn placeholder (`"State and City (Select State)"`), value from the chosen-value element, multi-value widgets recognized.
+- `browse_task`: checkbox groups take a list (`"Hobbies": "Sports, Music"`, exactly those are ticked), multi-selects and multi-value comboboxes too; dates written in words (`15 March 1990`, `March 15, 1990`, `15 marzo 1990`) are understood and typed in the format the field already shows (`06 Dec 2026` -> `15 Mar 1990`); a calendar opened by the field is closed (Esc, Tab, click outside) and the value checked; params with no field are retried on fields that appear later (City after State).
+- Enter inside a form whose submit is `!c` no longer stops the batch: the key reaches the field (calendars, menus, tags) with the form submission suppressed, and the step says so. Submitting still needs `confirm:true` (on the Enter step or on the button).
+- `confirm` is accepted as `"true"` and on the whole `browse_do` call (it then applies to the steps sent in that call, not to saved ones and never to Enter).
+- `pick` without a list open types the text into the target (or the focused field) and waits for suggestions.
+- `fill`/`type` on a name shared by a field and a button ("Cerca") write into the field. `Ctrl+A/C/V/X/Z` become Cmd on macOS.
+- `read:"fields"` without `query` and `read:"describe"` without `target` list the form fields with their values instead of failing (also in `browse_read`; `describe` with only a `selector` reads that text).
+- Checkboxes and radios without a `<label>` take the text that follows them (`☐ Checkbox 1`), never the text before (it belongs to the previous option); the group label is looked up from the group's container. Found on a site outside the development set, where 0.5.14 before this fix named each box after the previous one.
+- `select` on a multi-select takes a list in one string (`"Item 1, Item 2"`) and picks the options with real clicks (the first plain, the others with Ctrl/Cmd), like a person: some pages react only to the click on the option, not to the change event. If the clicks do not work the value is set as before.
+- `browse_task` with the `url` of the page already open no longer reloads it (fields filled before stay filled).
+- Calculation buttons are no longer `!c`: a submit in a form declared `method="get"` (calculators, filters, conversions) or named Calculate/Calcola/Compute/Convert… only reads. Names that do something (Submit, Invia, Pay, Delete…) still need `confirm`.
+- `click` on a radio or checkbox hidden under a drawn label (zero size or transparent) clicks its label, like a person; before it failed after 5 s with "non e' visibile ora".
+- A URL changed by the page itself while typing (history API, filters written into the address) is no longer a page change: the reply is the diff, not the whole page again.
+- `fill` on a text field presses End after writing, so calendars that read the value only on key events (bootstrap-datepicker) keep the date when they close.
+- `select` matches the option in the page first: same text or value, then the same number (`"1"` = `"01"`), then a month name in a menu of numbers (`"Gennaio"`/`"January"` = `"01"`, Italian, English, French, German, Spanish) or a number in a menu of month names (`"3"` = `"Marzo"`), and only then "contains". Sure matches are chosen at once, with no 3 s wait for an option that will never appear. Found on codicefiscale.com, where `"Gennaio"` failed on a 01-12 month menu.
+- `select` with an option that does not exist lists the similar options in the error (`opzione non trovata: mile [mi] (simili: "mile [mi, mi(Int)]", "mile (statute) [mi, mi (US)]", …)`) instead of only pointing to `describe`; when exactly one option contains all the words asked for, it is chosen. Found on unitconverters.net, where the model guessed between two "mile" options.
+- Drawn dropdowns that replace a hidden `<select>` (Choices.js and similar: a `div role=listbox aria-haspopup`) are listed as `combo` with the label of the hidden select and the chosen value (`combo "Start year" ="1996"`); before, they were not listed at all. `select` on a `combo` opens it and clicks the option (same matching as native menus; with a search box it types the text), and `browse_task` uses it for these menus. Found on inflationtool.com, where the start and end year took 8 to 12 calls (the model ended up guessing URLs).
+- `pick` finds suggestion lists with no role or known library (`div.suggestions > div`, any list with a suggest/autocomplete/typeahead/results class under the field), choosing the innermost element with the text, closest to the field. When the field already holds the start of the text (written with `fill`, which presses no letter keys) it types a character and deletes it, because many autocompletes start only on key events; an empty field gets the searched part only (`"NAPOLI - NA"` -> `NAPOLI`). The field picked is shown with its final value in the diff.
+
+**Reading**
+- `browse_read` with a CSS `selector` matching several elements returns the count and one line per element (long inner blocks shortened, `max` for the full text), also with `url` in one call.
+- `browse_read {url, mode:"find"}` searches the whole page (header and hero included), like `find` on the open page; before, a version number shown only in the page header was not found.
+- `find`: a short label line ("• Total") carries the value on the next line and the header of its group (`Population (2026) › • Total | 905,050`).
+- `find` on a table row carries the table header and up to two short lines above the table, usually the date or the unit: `4 December 2026 · All currencies quoted against the euro › Currency | Spot › USD US dollar | 1.0801`. Before, the model needed two more reads to find the date of an ECB rate.
+- Dates shown only as "5 days ago" or "Dec 1" (GitHub `<relative-time>` with the text in the shadow DOM, `<time datetime>`) get the ISO date next to them in `text` and `find`: `released this 2026-12-01`, `13 Nov (2026-11-13)`. Nothing is added when the year is already visible; the page is left as it was. Before, a GitHub release date took up to 9 calls.
+- `browse_read` with `url` applies `filter` to `text` and `table` (matching lines, table header kept), like on the open page; before, the filter was ignored and the whole text came back (3,018 characters instead of 143 on x-rates.com).
+- `find` on a table: the table context is written once per table, not on every row; a row is joined to the next line only when that line is a short value wrapped in the cell (`USD US dollar | 1.0801`), not when it is another row or text after the table; a first row made of numbers is not taken as the header.
+- `find` with several words that are not a phrase on the page (`"Napoli superficie km"`) no longer answers "no line contains": it returns the lines with the single words, those with more words first, each with the value on the next line when the line is a short label (274 characters on tuttitalia.it instead of a 3,159-character text read). A single word that is not there still answers "no line contains". In the benchmark runs 35 of 206 `find` calls found nothing, 13 of them with several words.
+- Text reads no longer list every option of a visible menu, one per line (31 days, 12 months, 127 years on a date of birth: 4,185 characters on codicefiscale.com): the menu becomes its chosen option and the number of options (`1980 (menu: 128 opzioni)`); the list is still in `describe`.
+- A text read with a short remainder (up to 1,500 characters) returns it at once instead of paging.
+- Two links with the same destination (product image and title) are no longer "ambiguous": the first is used.
+- A step that fails with no visible effect returns header and counts, not the whole page again.
+- After an action that changes page, the header keeps the full query string (up to 300 characters, tracking parameters removed): the submitted values or the search are visible without another call. Before, a URL over 100 characters was cut to `page.html?…`.
+- A cookie banner or overlay that covers the page no longer lists every covered element (`~ e16 "…" cop`, one line each, 12% of the characters returned in the benchmark): one line with the count and the first refs. The banner's informative text is left out of the diff (its buttons are still on the `! banner cookie aperto` line).
+
+**Fewer tokens per session**: the server instructions are written to the prompt cache again at every session (they follow the per-session part of the prompt). Measured in the benchmark, first-call cache write: 990 tokens with 0.5.13, 634 now, 375 for a server without instructions (Playwright MCP, fetch); so the instructions went from about 615 to about 260 tokens. The details moved into the tool descriptions, which stay cached.
+
+- Tests: `test/v0514.mjs` (54 checks, fixtures `v0514.html`, `v0514b.html` … `v0514g.html`); `test/functional.mjs` updated for the new Enter behaviour.
+
 ## 0.5.13
 
 **Interrupted batches resume where they stopped.** The agent no longer rewrites the rest of the plan.

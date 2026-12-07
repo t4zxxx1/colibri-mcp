@@ -1,0 +1,8 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>ROT13</title></head>
+<body><h1>ROT-13</h1>
+<form id="f" onsubmit="event.preventDefault();var t=document.getElementById('p').value.replace(/[a-z]/gi,function(c){var b=c<='Z'?65:97;return String.fromCharCode((c.charCodeAt(0)-b+13)%26+b)});var r=document.getElementById('res');r.innerHTML='<b>Results</b><p>'+t+'</p>'">
+<label for="p">Plain text</label><textarea id="p">abc</textarea>
+<button type="submit">Encrypt with Rot-13</button></form>
+<div id="res"></div>
+</body></html>

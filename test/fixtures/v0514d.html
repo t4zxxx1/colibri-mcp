@@ -1,0 +1,31 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Calcolatore 0514d</title>
+<style>
+  label.rb { position: relative; padding-left: 22px; cursor: pointer; }
+  label.rb input { position: absolute; opacity: 0; width: 0; height: 0; }
+  label.rb .mark { position: absolute; left: 0; top: 2px; width: 14px; height: 14px; border: 1px solid #333; border-radius: 50%; }
+</style>
+</head>
+<body>
+<main>
+<h1>Calcolatore</h1>
+<!-- modulo GET senza effetti (come calculator.net / timeanddate): radio nascosti sotto un'etichetta disegnata,
+     l'indirizzo si aggiorna mentre si scrive (history API), "Calculate" invia con GET -->
+<form id="f" action="/v0514d.html" method="get">
+  <label>Primo <input name="a" id="a"></label>
+  <label>Secondo <input name="b" id="b"></label>
+  <label class="rb"><input type="radio" name="sex" value="m" checked><span class="mark"></span>Male</label>
+  <label class="rb"><input type="radio" name="sex" value="f"><span class="mark"></span>Female</label>
+  <input type="submit" value="Calculate">
+</form>
+<p id="out"></p>
+</main>
+<script>
+const f = document.getElementById('f');
+f.addEventListener('input', () => history.replaceState(null, '', '?' + new URLSearchParams(new FormData(f)).toString() + '&draft=1'));
+const q = new URLSearchParams(location.search);
+if (q.has('a') && !q.has('draft')) document.getElementById('out').textContent = 'Somma: ' + (Number(q.get('a')) + Number(q.get('b'))) + ' (' + q.get('sex') + ')';
+</script>
+</body>
+</html>

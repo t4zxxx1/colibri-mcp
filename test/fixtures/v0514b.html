@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Modulo 0514b</title>
+<style>.pop { position: absolute; left: 200px; top: 60px; background: #fff; border: 1px solid #999; padding: 4px; }</style>
+</head>
+<body>
+<header><nav><a href="#">Home</a></nav><div class="hero"><h2>Download Strumento 9.4.1</h2><a class="button" href="#dl">Download Strumento 9.4.1</a></div></header>
+<main>
+<h1>Modulo a tabella</h1>
+<!-- caselle e radio senza <label>: il testo dell'opzione viene DOPO l'input, l'etichetta del gruppo e' nella cella a sinistra -->
+<form id="f">
+<table>
+<tr><td>Username:</td><td><input type="text" name="username"></td></tr>
+<tr><td>Checkbox Items:</td><td><input type="checkbox" name="checkboxes[]" value="cb1"> Checkbox 1<br><input type="checkbox" name="checkboxes[]" value="cb2" checked> Checkbox 2<br><input type="checkbox" name="checkboxes[]" value="cb3"> Checkbox 3</td></tr>
+<tr><td>Radio Items:</td><td><input type="radio" name="radioval" value="rd1"> Radio 1<br><input type="radio" name="radioval" value="rd2" checked> Radio 2<br><input type="radio" name="radioval" value="rd3"> Radio 3</td></tr>
+<tr><td>Date:</td><td><input type="text" name="when" id="when" autocomplete="off"></td></tr>
+<tr><td></td><td><input type="submit" value="submit"></td></tr>
+</table>
+</form>
+<div id="pop" class="pop" hidden>« December 2026 »</div>
+<div id="out"></div>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+// calendario "alla bootstrap-datepicker": la data interna si aggiorna solo con keyup; alla chiusura il campo
+// viene riscritto dalla data interna (vuota se si e' solo incollato il testo)
+const when = $('#when');
+let inner = '';
+when.addEventListener('focus', () => { $('#pop').hidden = false; });
+when.addEventListener('keyup', () => { inner = /^\d{2}\/\d{2}\/\d{4}$/.test(when.value) ? when.value : inner; });
+document.addEventListener('mousedown', (e) => { if (e.target !== when && !$('#pop').hidden) { $('#pop').hidden = true; when.value = inner; } });
+$('#f').addEventListener('submit', (e) => {
+  e.preventDefault();
+  $('#out').textContent = 'Submitted: ' + new URLSearchParams(new FormData($('#f'))).toString();
+});
+</script>
+</body>
+</html>

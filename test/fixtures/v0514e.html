@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Rilasci 0514e</title></head>
+<body>
+<main>
+<h1>Rilasci</h1>
+<!-- data solo nell'attributo: testo nello shadow DOM (come <relative-time> di GitHub) o senza anno -->
+<section class="rel"><h2>v1.65.2</h2><p>github-actions released this <relative-time datetime="2026-12-01T19:43:07Z"></relative-time></p>
+<p>Bug fixes and dependency updates for the stable channel of the project, see the changelog for details.</p></section>
+<section class="rel"><h2>v1.65.1</h2><p>github-actions released this <time datetime="2026-11-13T21:46:58Z">13 Nov</time></p></section>
+<section class="rel"><h2>v1.64.0</h2><p>released on <time datetime="2026-10-02">October 2, 2026</time></p></section>
+<h2>Cambi</h2>
+<p>4 December 2026</p>
+<p>All currencies quoted against the euro (base currency)</p>
+<table><tr><th>Currency</th><th>Spot</th></tr>
+<tr><td>USD</td><td>US dollar</td><td><div>1.0801</div></td></tr>
+<tr><td>JPY</td><td>Japanese yen</td><td><div>173.95</div></td></tr></table>
+</main>
+<script>
+customElements.define('relative-time', class extends HTMLElement {
+  connectedCallback() { this.attachShadow({ mode: 'open' }).textContent = '5 days ago'; }
+});
+</script>
+</body>
+</html>

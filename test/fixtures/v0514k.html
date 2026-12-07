@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Ricambi</title>
+<style>.fc-consent-root{position:fixed;inset:0;background:rgba(0,0,0,.5);z-index:9}.fc-dialog{background:#fff;margin:80px auto;width:420px;padding:16px}</style></head>
+<body>
+<h1>Cerca il tuo veicolo</h1>
+<p id="out">consenso: nessuno</p>
+<label for="make">Make</label> <select id="make"><option value="">--</option><option>Fiat</option><option>Ford</option></select>
+<label for="year">Year</label> <select id="year" disabled><option value="">--</option></select>
+<p><button id="pb" onclick="document.getElementById('r').textContent = 'You entered: ' + prompt('I am a JS prompt')">Click for JS Prompt</button></p>
+<p id="r"></p>
+<p><button onclick="setTimeout(() => { const m = document.createElement('p'); m.id = 'msg'; m.textContent = 'It\'s enabled!'; document.body.append(m); setTimeout(() => m.remove(), 1500); }, 600)">Enable</button></p>
+<div class="fc-consent-root" id="fc"><div class="fc-dialog">
+  <div id="v1"><p>Il sito chiede il tuo consenso per usare i tuoi dati personali.</p>
+    <button class="fc-cta-consent" onclick="done('accettato tutto')">Acconsento</button>
+    <button class="fc-cta-manage-options" onclick="v1.style.display='none'; v2.style.display='block'">Gestisci le opzioni</button></div>
+  <div id="v2" style="display:none">
+    <label><input type="checkbox" id="c1" checked> Consenso</label>
+    <label><input type="checkbox" id="li" checked> Interesse legittimo</label>
+    <button onclick="done('accettato tutto')">Accetta tutto</button>
+    <button class="fc-confirm-choices" onclick="done('scelte confermate' + (c1.checked ? ' con consenso' : ' senza consenso'))">Conferma le scelte</button></div>
+</div></div>
+<script>
+function done(x) { document.getElementById('out').textContent = 'consenso: ' + x; document.getElementById('fc').remove(); }
+document.getElementById('make').onchange = () => setTimeout(() => { const y = document.getElementById('year'); y.disabled = false; y.innerHTML = '<option value="">--</option><option>2015</option><option>2016</option>'; }, 1500);
+</script>
+</body></html>

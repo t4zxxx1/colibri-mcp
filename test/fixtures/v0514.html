@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Modulo 0514</title>
+<style>
+  .row { display: flex; gap: 8px; margin: 6px 0; align-items: center; }
+  .col { min-width: 140px; }
+  .pop { position: absolute; left: 160px; top: 140px; background: #fff; border: 1px solid #999; padding: 4px; z-index: 5; }
+  .ph { color: #888; }
+  #opts li { list-style: none; padding: 2px 6px; cursor: pointer; }
+</style>
+</head>
+<body>
+<main>
+<h1>Iscrizione</h1>
+<!-- layout a colonne senza <label for>: l'etichetta e' nella colonna a sinistra -->
+<form id="f">
+  <div class="row"><div class="col"><label>Name</label></div>
+    <div class="col"><input id="first" placeholder="First Name"></div>
+    <div class="col"><input id="last" placeholder="Last Name"></div></div>
+  <div class="row"><div class="col"><label>Email</label></div><div class="col"><input id="mail" placeholder="name@example.com"></div></div>
+  <div class="row"><div class="col"><label>Date of Birth</label></div><div class="col"><input id="dob" value="06 Dec 2026" autocomplete="off"></div></div>
+  <div class="row"><div class="col"><label>Hobbies</label></div>
+    <div class="col"><span><input type="checkbox" id="h1"><label for="h1">Sports</label></span>
+      <span><input type="checkbox" id="h2"><label for="h2">Reading</label></span>
+      <span><input type="checkbox" id="h3"><label for="h3">Music</label></span></div></div>
+  <div class="row"><div class="col"><label>Languages</label></div>
+    <div class="col"><select id="lang" multiple size="4"><option>Italian</option><option>English</option><option>French</option><option>German</option></select></div></div>
+  <div class="row"><div class="col"><label>State and City</label></div>
+    <div class="col" id="stateBox"></div>
+    <div class="col" id="cityBox"></div></div>
+  <button type="submit">Submit</button>
+</form>
+<div id="pop" class="pop" role="dialog" aria-modal="true" aria-label="Choose Date" hidden><button type="button">Previous Month</button> <button type="button">Next Month</button></div>
+<ul id="opts" role="listbox" class="pop" hidden></ul>
+<div id="out"></div>
+<section class="list">
+  <div class="q"><span class="a">Ada</span> scrive</div><div class="q"><span class="a">Bruno</span> legge</div><div class="q"><span class="a">Carla</span> canta</div>
+  <div class="q"><span class="a">Dario</span> corre</div><div class="q"><span class="a">Elsa</span> dipinge</div>
+</section>
+<section class="infobox"><div>Population (2026)</div><div>• Total</div><div>905,050</div><div>• Density</div><div>7,600/km2</div></section>
+<section class="libri">
+  <a href="/v0514.html#libro-uno"><img alt="Libro Uno" src="data:image/gif;base64,R0lGODlhAQABAAAAACw=" width="40" height="40"></a>
+  <a href="/v0514.html#libro-uno">Libro Uno</a>
+</section>
+</main>
+<script>
+const $ = (s) => document.querySelector(s);
+const CITIES = { NCR: ['Delhi', 'Gurgaon', 'Noida'], Haryana: ['Karnal', 'Panipat'], Rajasthan: ['Jaipur', 'Jaiselmer'] };
+const chosen = {};
+// combobox "alla react-select": segnaposto disegnato in un div, opzioni role=option dopo la digitazione, Invio sceglie la prima
+function combo(box, id, ph, values, onPick) {
+  box.innerHTML = `<div class="sel-container"><div class="sel-value-container"><div class="sel-placeholder ph">${ph}</div><input id="${id}" role="combobox" aria-autocomplete="list" aria-expanded="false" autocomplete="off" size="8"></div></div>`;
+  const inp = box.querySelector('input');
+  const list = $('#opts');
+  const show = () => {
+    const q = inp.value.toLowerCase();
+    const hits = values.filter((v) => v.toLowerCase().includes(q));
+    list.innerHTML = hits.map((v) => `<li role="option">${v}</li>`).join('');
+    list.hidden = !q || !hits.length;
+    inp.setAttribute('aria-expanded', String(!list.hidden));
+    list.onclick = (e) => { const li = e.target.closest('li'); if (li) pick(li.textContent); };
+  };
+  const pick = (v) => {
+    list.hidden = true;
+    inp.value = '';
+    box.querySelector('.sel-placeholder').outerHTML = `<div class="sel-singleValue">${v}</div>`;
+    onPick(v);
+  };
+  inp.addEventListener('input', show);
+  inp.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !list.hidden && list.firstElementChild) pick(list.firstElementChild.textContent);
+  });
+}
+combo($('#stateBox'), 'state', 'Select State', Object.keys(CITIES), (v) => {
+  chosen.state = v;
+  combo($('#cityBox'), 'city', 'Select City', CITIES[v], (c) => { chosen.city = c; });
+});
+// calendario "alla react-datepicker": si apre al focus come finestra modale, accetta solo "dd Mon yyyy", Esc lo chiude
+const dob = $('#dob');
+let lastGood = dob.value;
+dob.addEventListener('focus', () => { $('#pop').hidden = false; });
+dob.addEventListener('input', () => { if (/^\d{2} [A-Z][a-z]{2} \d{4}$/.test(dob.value)) lastGood = dob.value; });
+dob.addEventListener('blur', () => { dob.value = lastGood; });
+dob.addEventListener('keydown', (e) => { if (e.key === 'Escape' || e.key === 'Enter' || e.key === 'Tab') $('#pop').hidden = true; });
+$('#f').addEventListener('submit', (e) => {
+  e.preventDefault();
+  const hob = ['h1', 'h2', 'h3'].filter((i) => $('#' + i).checked).map((i) => $(`label[for=${i}]`).textContent).join(', ');
+  const lang = [...$('#lang').selectedOptions].map((o) => o.text).join(', ');
+  const rows = [['Student Name', $('#first').value + ' ' + $('#last').value], ['Email', $('#mail').value], ['Date of Birth', dob.value], ['Hobbies', hob], ['Languages', lang], ['State and City', (chosen.state || '') + ' ' + (chosen.city || '')]];
+  $('#out').innerHTML = '<h2>Thanks for submitting</h2><table><tr><th>Label</th><th>Values</th></tr>' + rows.map((r) => `<tr><td>${r[0]}</td><td>${r[1]}</td></tr>`).join('') + '</table>';
+});
+</script>
+</body>
+</html>

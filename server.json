@@ -7,12 +7,12 @@
     "source": "github",
     "id": "1438517183"
   },
-  "version": "0.5.13",
+  "version": "0.5.14",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "@t4zxxx1/colibri-mcp",
-      "version": "0.5.13",
+      "version": "0.5.14",
       "transport": {
         "type": "stdio"
       },

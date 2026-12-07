@@ -62,21 +62,30 @@ export function runLine(g) {
   return l;
 }
 
-export function shortUrl(u) {
-  if (!u || u.length <= 100) return u;
+// parametri di tracciamento: non dicono niente su cosa mostra la pagina
+const TRACK_RE = /^(utm_\w+|fbclid|gclid|gbraid|wbraid|msclkid|mc_cid|mc_eid|_ga|_gl|igshid|yclid|ref_src)$/i;
+/** URL accorciato. full: dopo un cambio di pagina causato da un'azione la query resta (valori inviati, filtri, ricerca), fino a 300 caratteri. */
+export function shortUrl(u, full = false) {
+  if (!u || (u.length <= 100 && !full)) return u;
   try {
     const x = new URL(u);
+    for (const k of [...x.searchParams.keys()]) if (TRACK_RE.test(k)) x.searchParams.delete(k);
     const p = x.pathname.length > 70 ? x.pathname.slice(0, 69) + '…' : x.pathname;
+    if (full) {
+      const qs = x.search.length > 300 ? x.search.slice(0, 299) + '…' : x.search;
+      return x.origin + p + qs;
+    }
+    if (u.length <= 100) return u;
     return x.origin + p + (x.search || x.hash ? '?…' : '');
   } catch {
     return u.slice(0, 99) + '…';
   }
 }
 
-function headerLines(snap, url, tabs) {
+function headerLines(snap, url, tabs, fullUrl = false) {
   const m = snap.meta || {};
   const out = [];
-  url = shortUrl(url);
+  url = shortUrl(url, fullUrl);
   out.push(m.title ? `${url} | ${m.title}` : url);
   const info = [];
   if (m.h1 && m.h1 !== m.title) info.push('h1: ' + m.h1);
@@ -100,6 +109,8 @@ function captchaLine(snap) {
 /** Filtro "a|b|c": alternative (non un'espressione regolare), confronto senza maiuscole. */
 export function filterAlts(filter) {
   return String(filter || '')
+    // scritto come espressione regolare ("Comune di Pozzuoli \(NA\)"): le barre davanti alla punteggiatura non contano
+    .replace(/\\([()[\]{}.*+?^$\\-])/g, '$1')
     .toLowerCase()
     .split('|')
     .map((s) => s.trim())
@@ -111,8 +122,8 @@ export function matchesFilter(text, alts) {
 }
 
 /** Vista completa (o filtrata/paginata) della pagina. */
-export function renderView(snap, { url, tabs = 1, scope = 'main', filter = '', offset = 0, max = 120, maxChars = 5000, rows = true } = {}) {
-  const out = headerLines(snap, url, tabs);
+export function renderView(snap, { url, tabs = 1, scope = 'main', filter = '', offset = 0, max = 120, maxChars = 5000, rows = true, fullUrl = false } = {}) {
+  const out = headerLines(snap, url, tabs, fullUrl);
   let items = snap.items;
   if (rows === false) {
     // solo intestazione e conteggi: chi conosce gia' i nomi dei campi agisce subito con browse_do/browse_task
@@ -127,7 +138,22 @@ export function renderView(snap, { url, tabs = 1, scope = 'main', filter = '', o
   }
   const alts = filterAlts(filter);
   const f = alts.join('|');
-  if (f) items = items.filter((i) => matchesFilter(`${i.name} ${i.role} ${i.value || ''} ${i.ctx || ''}`, alts));
+  if (f) {
+    const all = items;
+    const hit = all.map((i) => matchesFilter(`${i.name} ${i.role} ${i.value || ''} ${i.ctx || ''}`, alts));
+    // pochi risultati: anche le 1-2 voci dello stesso tipo strette tra due risultati ("Pandina (2024 – )" tra
+    // "Fiat Panda" e "Panda III"), che senza la parola cercata sparirebbero dall'elenco
+    const idx = hit.flatMap((h, k) => (h ? [k] : []));
+    if (idx.length >= 2 && idx.length <= 8)
+      for (let n = 1; n < idx.length; n++) {
+        const a = idx[n - 1];
+        const b = idx[n];
+        if (b - a < 2 || b - a > 3) continue;
+        const mid = all.slice(a + 1, b);
+        if (mid.every((x) => x.role === all[a].role || x.role === all[b].role)) for (let k = a + 1; k < b; k++) hit[k] = true;
+      }
+    items = all.filter((_, k) => hit[k]);
+  }
 
   // menu, header, footer e aside compressi quando la pagina e' grande
   const hidden = new Map();
@@ -140,6 +166,14 @@ export function renderView(snap, { url, tabs = 1, scope = 'main', filter = '', o
       }
       return true;
     });
+  }
+
+  // riquadro scorrevole che la pagina ha portato piu' in basso (catalogo ad albero aperto sul modello scelto):
+  // quello che sta sopra, fuori vista, va dopo; si vede prima quello che vede una persona
+  if (!f && scope !== 'all' && !offset && items.some((i) => i.up) && items.some((i) => !i.up)) {
+    const n = items.filter((i) => i.up).length;
+    items = items.filter((i) => !i.up);
+    hidden.set('riquadro scorrevole, sopra la parte in vista', n);
   }
 
   const cnt = new Map();
@@ -275,6 +309,10 @@ export function renderDiff(prev, snap, { url, tabs = 1, touched = new Map(), fre
   let expected = 0;
   let skipped = 0;
   const byId = new Map(snap.items.map((i) => [i.id, i]));
+  // elementi cambiati solo perche' un banner/overlay li copre o li scopre: una riga riassuntiva invece di una per elemento
+  const noCop = (l) => l.replace(/ cop(?= |$)/, '');
+  const covered = [];
+  const uncovered = [];
   const cnt = new Map();
   for (const i of snap.items) cnt.set(i.role + i.name, (cnt.get(i.role + i.name) || 0) + 1);
   const addedIt = [];
@@ -286,7 +324,9 @@ export function renderDiff(prev, snap, { url, tabs = 1, touched = new Map(), fre
       else addedIt.push(it);
     } else if (prev.keys.get(id) !== l) {
       const t = touched.get(id);
+      const was = prev.keys.get(id);
       if (t && t !== 'select' && prev.neut.get(id) === cur.neut.get(id)) expected++;
+      else if (!t && noCop(was) === noCop(l)) (/ cop(?= |$)/.test(l) ? covered : uncovered).push(id);
       else changed.push(lineOf(it, false, 'chg'));
     }
   }
@@ -307,7 +347,7 @@ export function renderDiff(prev, snap, { url, tabs = 1, touched = new Map(), fre
   if (churn > Math.max(10, 0.5 * Math.max(prev.main, cur.main))) return null;
 
   const out = [];
-  const n = nAdded + changed.length + removed.length + skipped;
+  const n = nAdded + changed.length + removed.length + skipped + covered.length + uncovered.length;
   // il diff si produce solo se la pagina non e' cambiata: l'URL e' gia' noto a chi legge e non si ripete
   const parts = [];
   if (expected) parts.push(`${expected} campi impostati come richiesto`);
@@ -319,6 +359,9 @@ export function renderDiff(prev, snap, { url, tabs = 1, touched = new Map(), fre
   for (const a of snap.alerts) out.push('! ' + a);
   for (const t of fresh) out.push('» ' + t);
   for (const l of changed) out.push('~ ' + l);
+  const ids = (a) => a.slice(0, 6).join(' ') + (a.length > 6 ? ' …' : '');
+  if (covered.length) out.push(`~ ${covered.length} elementi ora coperti da un banner o overlay (cop): ${ids(covered)}`);
+  if (uncovered.length) out.push(`~ ${uncovered.length} elementi non piu' coperti: ${ids(uncovered)}`);
   for (const l of added.slice(0, 60)) out.push('+ ' + l);
   if (added.length > 60) out.push(`+ … altri ${added.length - 60} (browse_view)`);
   if (skipped) out.push(`+ ${skipped} nuovi gia' elencati con il ref nella lettura`);

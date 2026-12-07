@@ -1,0 +1,13 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Infinite</title><style>.item{height:120px;border-bottom:1px solid #ccc}</style></head>
+<body><h1>Products</h1><div id="list"></div><button id="more" style="display:none">Load more</button>
+<script>
+let n = 0, busy = false;
+const add = (k) => { for (let i = 0; i < k; i++) { n++; const d = document.createElement('div'); d.className = 'item'; d.textContent = 'Item ' + n + ' · $' + (100 + n); list.append(d); } };
+add(10);
+addEventListener('scroll', () => {
+  if (busy || n >= 50 || innerHeight + scrollY < document.documentElement.scrollHeight - 100) return;
+  busy = true; setTimeout(() => { add(10); busy = false; if (n >= 50) more.style.display = 'block'; }, 300);
+});
+more.onclick = () => setTimeout(() => { add(10); if (n >= 70) more.remove(); }, 300);
+</script></body></html>

@@ -5,7 +5,8 @@
 <h3>🐦 The hummingbird browser for AI agents — tiny, fast, precise.</h3>
 
 <p><b>Your agent reads web pages as a few hundred tokens of text, not screenshots or 5,000-token accessibility dumps.</b><br/>
-Same task, measured: <b>83× fewer tokens</b> than screenshots · <b>11× fewer</b> than Playwright MCP · <b>2× fewer</b> than Playwright CLI.</p>
+Same task, measured: <b>83× fewer tokens</b> than screenshots · <b>11× fewer</b> than Playwright MCP · <b>2× fewer</b> than Playwright CLI.<br/>
+With a real model on 25 real-site tasks: <b>68–74% cheaper</b> than Playwright CLI, with as many runs solved outside logins, which Colibri leaves to you.</p>
 
 <p>
 <b>Enjoying Colibri? Help keep it flying.</b><br/>
@@ -256,6 +257,36 @@ Same pages, same tasks, **11 methods**. Every method completed every task, verif
 
 > **Honest note.** The test pages were built alongside Colibri, modelled on public-administration portals — it plays at home. The rivals' numbers are real, but on other sites results can move either way. Against the best command-line tools the gap is about **2×**, not 11×. Reports from other sites are very welcome in [Issues](https://github.com/t4zxxx1/colibri-mcp/issues).
 
+### With a real model, on real sites
+
+The tables above use scripted agents. So I also let a real model decide every step:
+- **Setup:** Claude Code headless with Claude Sonnet 5.5 and Claude Haiku 5.5, 25 tasks on real sites, 3 runs each.
+- **Order:** same day, tools in rotating order.
+- **Cost:** what Claude Code reports, cache included. It also counts the reasoning the model spends deciding what to do.
+
+| 75 runs per tool | Colibri 0.5.13 | **Colibri 0.5.14** | Playwright CLI 0.1.25 |
+|---|---|---|---|
+| Sonnet 5.5: solved · cost | 62/75 · $1.871 | **72/75 · $1.234** | 74/75 · $4.822 |
+| Haiku 5.5: solved · cost | 60/75 · $0.171 | **70/75 · $0.136** | 72/75 · $0.419 |
+
+- **Against Playwright CLI** (with its official skill loaded):
+  - cost: **74% lower with Sonnet, 68% with Haiku**;
+  - time: 35–39% lower.
+- **Solved runs:** Playwright CLI solved 2 more per model, all of them logins. Colibri leaves logins to you on purpose: it never types passwords.
+  - Without the login task: 72/72 vs 71/72 with Sonnet, 70/72 vs 69/72 with Haiku.
+- **Against 0.5.13:** 10 more runs solved with each model. Cost is 34% lower with Sonnet and 20% lower with Haiku.
+
+> **Honest note.** These results have limits:
+> - One of the three task sets was built from weak spots raised in comments on the dev.to article.
+> - Two of the sets are not blind for 0.5.14, because some fixes came from them.
+> - The verifier was corrected after the results, the same way for every tool.
+>
+> On blind sets against Playwright MCP the picture is mixed:
+> - **Sonnet:** Colibri cost 34% less, with 111/117 runs solved vs 113/117.
+> - **Haiku:** Playwright MCP solved more, 69/69 vs 63/69.
+>
+> Full tables, every failure checked by hand, and every change to the verifier are in [docs/benchmark.md](docs/benchmark.md).
+
 <div align="right"><a href="#top">↑ back to top</a></div>
 
 ---
@@ -481,13 +512,13 @@ Colibri finds the running Chrome by itself and picks the focused/visible tab. If
 <details>
 <summary><b>Why not just use Playwright MCP or Playwright CLI?</b></summary>
 
-Both are great, general-purpose tools. Colibri is narrower and cheaper for browsing and form work: pages come back as compact rows instead of a full accessibility tree, many steps fit in one call, and after acting you get only the diff. On the same tasks that is about 11× less context than Playwright MCP and about 2× less than Playwright CLI ([numbers](#benchmarks)). Colibri also works in clients without a shell (Claude Desktop, Cursor, VS Code), where a CLI tool can't run.
+Both are great, general-purpose tools. Colibri is narrower and cheaper for browsing and form work: pages come back as compact rows instead of a full accessibility tree, many steps fit in one call, and after acting you get only the diff. On the same tasks that is about 11× less context than Playwright MCP and about 2× less than Playwright CLI ([numbers](#benchmarks)). With a real model on real sites, Colibri 0.5.14 cost 68–74% less than Playwright CLI. Playwright CLI solved 2 more runs per model, all logins. Colibri also works in clients without a shell (Claude Desktop, Cursor, VS Code), where a CLI tool can't run.
 </details>
 
 <details>
 <summary><b>How do I update or pin a version?</b></summary>
 
-`npx -y @t4zxxx1/colibri-mcp` always fetches the latest version from npm. To pin one use `@t4zxxx1/colibri-mcp@0.5.13`; to follow `main` before a release use `github:t4zxxx1/colibri-mcp`. Claude Desktop users download the new `.mcpb` from [Releases](https://github.com/t4zxxx1/colibri-mcp/releases).
+`npx -y @t4zxxx1/colibri-mcp` always fetches the latest version from npm. To pin one use `@t4zxxx1/colibri-mcp@0.5.14`; to follow `main` before a release use `github:t4zxxx1/colibri-mcp`. Claude Desktop users download the new `.mcpb` from [Releases](https://github.com/t4zxxx1/colibri-mcp/releases).
 </details>
 
 <details>

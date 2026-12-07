@@ -252,8 +252,17 @@ export function decide(res, preset = PRESETS.balanced) {
 
 // ---------------- valori ----------------
 const DATE_RE = /^(\d{1,2})[./-](\d{1,2})[./-](\d{2,4})$|^(\d{4})-(\d{1,2})-(\d{1,2})$/;
+// data con il mese in lettere: "15 March 1990", "15 mar 1990", "March 15, 1990", "15 marzo 1990"
+const WDATE_RE = /^(\d{1,2})(?:st|nd|rd|th)?[\s.,/-]+([a-zà-ÿ]{3,}\.?)[\s.,/-]+(\d{4})$|^([a-zà-ÿ]{3,}\.?)[\s.,/-]+(\d{1,2})(?:st|nd|rd|th)?[\s.,/-]+(\d{4})$/i;
 export function parseDate(v) {
   const s = String(v).trim();
+  const w = s.match(WDATE_RE);
+  if (w) {
+    const mo = monthOf(w[2] || w[4]);
+    const d = +(w[1] || w[5]);
+    const y = +(w[3] || w[6]);
+    return mo && d >= 1 && d <= 31 ? { d, mo, y } : null;
+  }
   const m = s.match(DATE_RE);
   if (!m) return null;
   let d, mo, y;
@@ -279,10 +288,54 @@ export function valueKind(v) {
 }
 
 /** Adatta una data al campo: AAAA-MM-GG per i campi data nativi, GG/MM/AAAA (o il formato del placeholder) per i campi testo. */
+const EN_M = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
+const IT_M = ['gennaio', 'febbraio', 'marzo', 'aprile', 'maggio', 'giugno', 'luglio', 'agosto', 'settembre', 'ottobre', 'novembre', 'dicembre'];
+/** Data scritta come la data gia' presente nel campo ("06 Dec 2026" -> "15 Mar 1990"); null se il formato non e' certo. */
+export function formatLike(sample, p) {
+  const s = String(sample || '').trim();
+  if (!s || s.length > 30) return null;
+  const toks = s.match(/\d+|[a-zà-ÿ]+|[^\da-zà-ÿ]+/gi) || [];
+  const nums = toks.filter((t) => /^\d+$/.test(t));
+  const words = toks.filter((t) => /^[a-zà-ÿ]+$/i.test(t) && monthOf(t));
+  const yearTok = nums.find((t) => t.length === 4);
+  if (!yearTok || nums.length + words.length !== 3 || toks.filter((t) => /^[a-zà-ÿ]+$/i.test(t)).length !== words.length) return null;
+  const caseLike = (ref, w) => (ref === ref.toUpperCase() ? w.toUpperCase() : ref[0] === ref[0].toUpperCase() ? w[0].toUpperCase() + w.slice(1).toLowerCase() : w.toLowerCase());
+  let order;
+  if (words.length === 1) order = null;
+  else if (toks[0] === yearTok) order = 'md';
+  else {
+    const small = nums.filter((t) => t !== yearTok);
+    if (small.length !== 2) return null;
+    if (+small[0] > 12) order = 'dm';
+    else if (+small[1] > 12) order = 'md';
+    else return null;
+  }
+  let seenSmall = 0;
+  return toks
+    .map((t) => {
+      if (t === yearTok && /^\d+$/.test(t)) return String(p.y);
+      if (/^\d+$/.test(t)) {
+        const isDay = order === null || (order === 'dm' ? seenSmall === 0 : seenSmall === 1);
+        seenSmall++;
+        const n = isDay ? p.d : p.mo;
+        return t.length === 2 ? pad(n) : String(n);
+      }
+      if (/^[a-zà-ÿ]+$/i.test(t)) {
+        const it = IT_M.some((m) => fold(m).startsWith(fold(t))) && !EN_M.some((m) => fold(m).startsWith(fold(t)));
+        const full = (it ? IT_M : EN_M)[p.mo - 1];
+        return caseLike(t, t.length <= 4 && full.length > t.length ? full.slice(0, 3) : full);
+      }
+      return t;
+    })
+    .join('');
+}
+
 export function formatDateFor(v, item) {
   const p = parseDate(v);
   if (!p) return String(v);
   if (item.role === 'date' || (item.gx && item.gx.ty === 'date')) return `${p.y}-${pad(p.mo)}-${pad(p.d)}`;
+  const like = formatLike(item.value, p);
+  if (like) return like;
   const ph = fold((item.gx && item.gx.ph) || item.name);
   if (/(mm|mese) (gg|dd)/.test(ph)) return `${pad(p.mo)}/${pad(p.d)}/${p.y}`;
   if (/(aaaa|yyyy|jjjj) (mm|mese)/.test(ph)) return `${p.y}-${pad(p.mo)}-${pad(p.d)}`;
@@ -315,9 +368,25 @@ export function fieldsFrom(items, regions) {
       continue;
     }
     const gx = it.gx || {};
-    out.push({ kind: 'field', id: it.id, role: it.role, name: it.name, item: it, reg: it.reg, low: !!(r && r.low), leg: gx.leg || '', texts: [gx.full || it.name, gx.near, gx.ph, gx.nm].filter(Boolean) });
+    out.push({ kind: 'field', id: it.id, role: it.role, name: it.name, item: it, reg: it.reg, low: !!(r && r.low), leg: gx.leg || '', texts: [gx.full || it.name, gx.vis, gx.near, gx.ph, gx.nm].filter(Boolean) });
     // un radio puo' essere indicato anche da solo (es. "Legale rappresentante": true)
     if (it.role === 'rad') out[out.length - 1].texts = [gx.full || it.name];
+  }
+  // caselle dello stesso gruppo (stesso name o stessa etichetta di gruppo, es. "Hobbies"): un parametro con un elenco
+  // di valori ("Sports, Music") le imposta tutte insieme
+  const chkKey = new Map();
+  for (const it of items) {
+    if (it.role !== 'chk' || !it.gx) continue;
+    const k = it.gx.grpName ? 'n:' + it.gx.grpName : it.gx.glab ? 'l:' + it.reg + ':' + fold(it.gx.glab) : '';
+    if (k) chkKey.set(k, [...(chkKey.get(k) || []), it]);
+  }
+  for (const [k, list] of chkKey) {
+    if (list.length < 2) continue;
+    const r = regions[list[0].reg];
+    if (r && r.low) continue;
+    const lab = list[0].gx.glab || (k.startsWith('n:') ? humanName(list[0].gx.grpName) : '');
+    if (!lab) continue;
+    out.push({ kind: 'checks', id: list[0].id, role: 'chkgroup', name: lab, items: list, reg: list[0].reg, low: false, leg: list[0].gx.leg || '', texts: [lab, list[0].gx.grpName].filter(Boolean) });
   }
   // campi omonimi in sezioni diverse ("Indirizzo" sotto "Sede legale" e sotto "Sede operativa"):
   // l'etichetta con la sezione li distingue ("indirizzo sede operativa")
@@ -435,6 +504,8 @@ function addDateGroups(items, regions, out) {
 /** Data (e ora facoltativa) da un valore: "12/06/2025", "2025-06-12 10:30", "2025-06-12T10:30". */
 export function parseDateTime(v) {
   const s = String(v ?? '').trim();
+  const whole = parseDate(s);
+  if (whole) return whole;
   const m = s.match(/^(\S+?)(?:[ T]+(\d{1,2})[:.](\d{2})(?::\d{2})?)?$/);
   if (!m) return null;
   const d = parseDate(m[1]);
@@ -443,10 +514,25 @@ export function parseDateTime(v) {
 }
 
 /** Quanto il valore e' compatibile con il campo (0..1, negativo se incompatibile). */
+/** Elenco di valori in un solo parametro: "Sports, Music", "Maths and Physics", "a; b". */
+export function splitList(v) {
+  return String(v ?? '')
+    .split(/\s*(?:[,;|]|\s(?:and|e|und|et|y|&)\s)\s*/i)
+    .map((x) => x.trim())
+    .filter(Boolean);
+}
+const humanName = (s) => String(s || '').replace(/\[\]$/, '').replace(/([a-z])([A-Z])/g, '$1 $2').replace(/[_-]+/g, ' ').trim();
+
 function valueFit(value, f) {
   const k = valueKind(value);
   const it = f.item || {};
   const gx = it.gx || {};
+  if (f.kind === 'checks') {
+    if (k === 'bool') return -0.5;
+    const parts = splitList(value);
+    const hit = parts.filter((x) => Math.max(0, ...f.items.map((c) => optionScore(x, c.name))) >= 0.75).length;
+    return hit === parts.length ? 1 : hit ? 0.3 : -0.5;
+  }
   if (f.kind === 'radio') {
     const best = Math.max(0, ...f.items.map((r) => similarity(String(value), r.name)));
     return k === 'bool' ? -0.3 : best > 0.8 ? 1 : best > 0.5 ? 0.4 : -0.2;
@@ -462,7 +548,9 @@ function valueFit(value, f) {
       return k === 'bool' ? 0.8 : -0.8;
     case 'sel': {
       const opts = gx.opts || [];
-      const best = Math.max(0, ...opts.map((o) => optionScore(value, o)));
+      const score = (v) => Math.max(0, ...opts.map((o) => optionScore(v, o)));
+      let best = score(value);
+      if (gx.multi && best < 0.9) best = Math.min(...splitList(value).map(score));
       return best >= 0.9 ? 1 : best >= 0.6 ? 0.5 : -0.4;
     }
     case 'date':

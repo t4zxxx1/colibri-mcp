@@ -1,0 +1,28 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Radio demo</title></head>
+<body>
+<h1>Radio button Demo</h1>
+<div class="sec">
+  <p>Click on button to get the selected values from Gender and Age</p>
+  <h4>Gender :</h4>
+  <label><input type="radio" name="g" value="Male"> Male</label>
+  <label><input type="radio" name="g" value="Female"> Female</label>
+  <h4>Age Group :</h4>
+  <label><input type="radio" name="a" value="0 - 5"> 0 to 5</label>
+  <label><input type="radio" name="a" value="15 - 50"> 15 to 50</label>
+  <label><input type="checkbox" id="news"> Newsletter</label>
+  <button type="button" onclick="show()">Get values</button>
+  <p class="res">Gender : <span id="gv"></span><br>Age : <span id="av"></span></p>
+</div>
+<h2>Downloads</h2>
+<p><a href="#stats">Full stats →</a></p>
+<p>Total 10.1B</p>
+<p>Current version 379.7M</p>
+<script>
+function show() {
+  const g = document.querySelector('input[name=g]:checked'), a = document.querySelector('input[name=a]:checked');
+  document.getElementById('gv').textContent = g ? g.value : '';
+  document.getElementById('av').textContent = a ? a.value : '';
+}
+</script>
+</body></html>

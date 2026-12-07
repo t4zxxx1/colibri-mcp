@@ -1,0 +1,22 @@
+<!doctype html>
+<html lang="it"><head><meta charset="utf-8"><title>Calcolatore</title>
+<style>#snigel-cmp-framework{position:fixed;inset:0;background:rgba(0,0,0,.4);z-index:99}.sn-inner{background:#fff;margin:80px auto;width:600px;padding:16px}.sn-b-def{display:inline-block;padding:8px;border:1px solid #333}</style></head>
+<body>
+<h1>Interesse composto</h1>
+<p id="out">consenso: nessuno</p>
+<form name="calcform" onsubmit="event.preventDefault(); document.getElementById('res').textContent = 'Valore futuro: ' + (pv.value * Math.pow(1 + rate.value / 100, 10)).toFixed(2)">
+  <label for="pv">Investimento iniziale</label> <input id="pv" value="">
+  <label for="rate">Tasso annuo</label> <input id="rate" value="">
+  <button type="submit" class="go">= Calculate</button>
+</form>
+<p id="res"></p>
+<div id="snigel-cmp-framework" class="snigel-cmp-framework"><div class="sn-inner">
+  <div id="v1"><h3>Ulteriori informazioni sulla presente informativa</h3><p>Abbiamo bisogno del tuo consenso.</p>
+    <div id="sn-b-custom" class="sn-b-def" onclick="v1.style.display='none'; v2.style.display='block'">Personalizza le scelte</div>
+    <div id="accept-choices" class="sn-b-def sn-blue" onclick="done('accettato tutto')">Accetta tutto e visita il sito</div></div>
+  <div id="v2" style="display:none"><p>Finalità</p><label><input type="checkbox" class="pu"> Consenso pubblicità</label>
+    <div id="accept-choices2" class="sn-b-def sn-blue" onclick="done('accettato tutto')">Accetta tutto e visita il sito</div>
+    <div id="sn-b-save" class="sn-b-def" onclick="done('preferenze salvate' + (document.querySelector('.pu').checked ? ' con consenso' : ' senza consenso'))">Salva le preferenze</div></div>
+</div></div>
+<script>function done(x) { document.getElementById('out').textContent = 'consenso: ' + x; document.getElementById('snigel-cmp-framework').remove(); }</script>
+</body></html>

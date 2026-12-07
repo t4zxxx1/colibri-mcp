@@ -1,0 +1,9 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><title>Catalog</title>
+<style>body{margin:0;height:100vh;overflow:hidden}#panel{height:600px;overflow-y:auto;border:1px solid #999}.n{height:24px}</style></head>
+<body><h1>Part catalog</h1><div id="panel"></div>
+<script>
+const p = document.getElementById('panel');
+for (let i = 1; i <= 200; i++) { const d = document.createElement('div'); d.className = 'n'; d.innerHTML = '<a href="#m' + i + '">Make ' + i + '</a>'; p.append(d); if (i === 150) { for (const e of ['1.4L L4', '1.4L L4 Turbocharged', 'ELECTRIC']) { const x = document.createElement('div'); x.className = 'n'; x.innerHTML = '&nbsp;&nbsp;<a href="#e">' + e + '</a>'; p.append(x); } } }
+p.scrollTop = 149 * 24;
+</script></body></html>

@@ -14,7 +14,7 @@ export function collectInPage(opts) {
   S.seen = true;
 
   const STRICT =
-    'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=switch],[role=combobox],[role=textbox],[role=searchbox],[role=slider],[role=treeitem],[contenteditable=""],[contenteditable="true"]';
+    'a[href],button,input:not([type=hidden]),select,textarea,summary,[role=button],[role=link],[role=checkbox],[role=radio],[role=tab],[role=menuitem],[role=menuitemcheckbox],[role=menuitemradio],[role=option],[role=switch],[role=combobox],[role=listbox][aria-haspopup]:not([aria-haspopup=false]),[role=textbox],[role=searchbox],[role=slider],[role=treeitem],[contenteditable=""],[contenteditable="true"]';
   const SEL = STRICT + ',[onclick],[tabindex]:not([tabindex="-1"])';
   const CONTAINER = 'a[href],button,[role=button],[role=link],[role=tab],[role=menuitem],[role=option],summary';
   const REGION_SEL =
@@ -51,6 +51,8 @@ export function collectInPage(opts) {
     const tag = el.tagName.toLowerCase();
     const r = (el.getAttribute('role') || '').toLowerCase();
     if (tag === 'input' && r === 'combobox') return 'combo';
+    // menu a tendina disegnato (Choices.js, select personalizzati): div role=listbox che apre l'elenco
+    if (r === 'listbox' && el.getAttribute('aria-haspopup') && el.getAttribute('aria-haspopup') !== 'false') return 'combo';
     if (tag === 'input' && r === 'spinbutton') return 'num';
     if (tag === 'input') {
       const t = (el.type || 'text').toLowerCase();
@@ -103,6 +105,21 @@ export function collectInPage(opts) {
       }
     }
     if (!norm(n) && el.labels && el.labels.length) n = [...el.labels].map(txt).join(' ');
+    // widget che sostituisce un <select> nascosto (Choices.js, select2): etichetta, aria-label o segnaposto del select
+    if (!norm(n) && tag !== 'input' && /^(combobox|listbox)$/.test(el.getAttribute('role') || '')) {
+      const s = el.querySelector('select');
+      if (s) n = (s.labels && s.labels.length ? [...s.labels].map(txt).join(' ') : '') || s.getAttribute('aria-label') || s.getAttribute('placeholder') || '';
+    }
+    // campo senza etichetta collegata: testo che lo precede nel layout (colonna "Email" accanto al campo) o segnaposto
+    // del widget (react-select "Select State"). Con piu' campi nella stessa riga ("Name": nome e cognome) vince il segnaposto.
+    // casella o radio senza etichetta: il testo che la segue ("☐ Checkbox 1"), mai quello prima (e' dell'opzione precedente)
+    if (!norm(n) && tag === 'input' && /^(checkbox|radio)$/.test(el.type)) n = followText(el);
+    else if (!norm(n) && isField(el) && !norm(el.getAttribute('title'))) {
+      const v = besideLabel(el, false);
+      const ph = norm(el.getAttribute('placeholder') || widgetPlaceholder(el));
+      if (v && !(v.shared && ph)) n = ph && !fold(v.text).includes(fold(ph)) && !fold(ph).includes(fold(v.text)) ? cut(v.text, 40) + ' (' + ph + ')' : v.text;
+      else if (ph) n = ph;
+    }
     if (!norm(n) && tag === 'input' && /^(submit|button|reset)$/.test(el.type)) n = el.value;
     if (!norm(n) && tag === 'input' && el.type === 'image') n = el.alt;
     if (!norm(n) && !/^(input|select|textarea)$/.test(tag)) n = txt(el);
@@ -126,13 +143,120 @@ export function collectInPage(opts) {
       if (c) n = c;
     }
     if (!norm(n)) n = humanBinding(el.getAttribute('name') || el.getAttribute('id') || '');
-    return cut(norm(n).replace(/^[\s*:]+|[\s*:]+$/g, ''), 60).replace(/"/g, "'");
+    const full = norm(n).replace(/^[\s*:]+|[\s*:]+$/g, '');
+    // nome lungo con numeri nella parte che si perderebbe (CAP, prezzo, anno in fondo a un indirizzo o a un titolo):
+    // si tiene l'inizio e la fine ("Castle dell'Ovo, Piazzetta Marinari, … Campania, 80132, Italia")
+    if (full.length > 60 && /\d/.test(full.slice(59))) {
+      const tail = full.slice(-22).replace(/^\S*\s/, '');
+      return (full.slice(0, 58 - tail.length).trimEnd() + ' … ' + tail).replace(/"/g, "'");
+    }
+    return cut(full, 60).replace(/"/g, "'");
   }
   // etichetta completa (non troncata) per l'abbinamento dei parametri
   function nameFull(el) {
     const n = el.getAttribute('aria-label') || (el.labels && el.labels.length ? [...el.labels].map(txt).join(' ') : '') || el.getAttribute('title') || '';
     return norm(n).replace(/^[\s*:]+|[\s*:]+$/g, '').replace(/"/g, "'");
   }
+
+  // ---- etichette visive (campi senza <label for>, layout a colonne di Bootstrap/React) ----
+  const FIELD_SEL = 'input:not([type=hidden]):not([type=submit]):not([type=button]):not([type=reset]):not([type=image]),select,textarea,[role=combobox],[role=listbox][aria-haspopup]:not([aria-haspopup=false]),[role=textbox],[role=searchbox],[contenteditable=""],[contenteditable="true"]';
+  const isField = (el) => !!(el.matches && el.matches(FIELD_SEL));
+  const shown = (c) => c.getClientRects().length > 0 || hiddenInputOk(c);
+  // testo breve che precede il campo (o il suo gruppo di opzioni) risalendo il layout; null se prima c'e' un altro campo
+  function followText(el) {
+    for (let s = el.nextSibling, k = 0; s && k < 4; s = s.nextSibling) {
+      if (s.nodeType === 3) {
+        const t = norm(s.textContent);
+        if (t) return t.length <= 60 ? t : '';
+        continue;
+      }
+      if (s.nodeType !== 1) continue;
+      k++;
+      if (/^(BR|HR|INPUT|SELECT|TEXTAREA|BUTTON|DIV|P|LI|TR|TD|TABLE|UL|OL|SECTION)$/.test(s.tagName) || s.querySelector(FIELD_SEL)) return '';
+      const t = norm(txt(s));
+      if (t) return t.length <= 60 ? t : '';
+    }
+    return '';
+  }
+  // contenitore delle opzioni di un gruppo (il piu' piccolo con almeno due caselle dello stesso tipo e nome)
+  function groupBox(el) {
+    let sel = 'input[type=' + el.type + ']';
+    try {
+      if (el.name) sel += '[name="' + CSS.escape(el.name) + '"]';
+    } catch {}
+    for (let a = el.parentElement, k = 0; a && k < 5; a = a.parentElement, k++) if (a.querySelectorAll(sel).length >= 2) return a;
+    return null;
+  }
+  function besideLabel(el, group, start) {
+    let n = start || (group ? el.closest('label') || el : el);
+    const same = (c) => group && c.tagName === 'INPUT' && c.type === el.type;
+    for (let lv = 0; n && lv < 6; lv++) {
+      if (n.matches && n.matches('form,fieldset,body,dialog,[role=dialog],[role=radiogroup],[role=group]')) break;
+      for (let s = n.previousSibling, k = 0; s && k < 4; s = s.previousSibling) {
+        if (s.nodeType === 3) {
+          const t = norm(s.textContent);
+          if (!t) continue;
+          if (t.length > 60 || t.split(' ').length > 8) return null;
+          return mkBeside(t, n.parentElement, el, group);
+        }
+        if (s.nodeType !== 1 || /^(SCRIPT|STYLE|TEMPLATE|BR|HR|NOSCRIPT)$/.test(s.tagName)) continue;
+        // segnaposto e valore disegnati dal widget stesso (react-select): non sono l'etichetta
+        if (/placeholder|single-?value|multi-?value/i.test(clsOf(s))) continue;
+        k++;
+        const ctl = (s.matches(FIELD_SEL) ? [s] : [...s.querySelectorAll(FIELD_SEL)]).filter(shown);
+        if (ctl.length) {
+          if (ctl.every(same)) continue;
+          return null;
+        }
+        if (s.tagName === 'LABEL' && s.htmlFor) {
+          const c = byIdNear(el, s.htmlFor);
+          if (c && c !== el && !same(c)) return null;
+          if (c && (c === el || same(c))) continue;
+        }
+        if (!isVisible(s)) continue;
+        const t = norm(txt(s));
+        if (!t) continue;
+        if (t.length > 60 || t.split(' ').length > 8) return null;
+        return mkBeside(t, n.parentElement, el, group);
+      }
+      n = n.parentElement;
+    }
+    return null;
+  }
+  function mkBeside(t, row, el, group) {
+    const text = t.replace(/^[\s*:]+|[\s*:]+$/g, '');
+    if (!text) return null;
+    let others = 0;
+    if (row) for (const c of row.querySelectorAll(FIELD_SEL)) if (c !== el && shown(c) && !(group && c.tagName === 'INPUT' && c.type === el.type) && !(c.closest('[class*=select i],[class*=picker i]') && c.closest('[class*=select i],[class*=picker i]').contains(el))) others++;
+    return { text, shared: others > 0 };
+  }
+  // segnaposto disegnato dal widget (react-select, vue-select): elemento con classe "placeholder" vicino al campo
+  function widgetPlaceholder(el) {
+    if (!/^(combobox)$/.test(el.getAttribute('role') || '') && !el.getAttribute('aria-autocomplete')) return '';
+    for (let a = el.parentElement, k = 0; a && k < 4; a = a.parentElement, k++) {
+      const p = [...a.querySelectorAll('[class*=placeholder i]')].find((x) => !x.contains(el) && x.childElementCount === 0 && isVisible(x));
+      if (p) return cut(txt(p), 40);
+    }
+    return '';
+  }
+  // valore mostrato da un widget di scelta (react-select singolo o multiplo, select2) quando l'input e' vuoto
+  function widgetValue(el) {
+    const VAL = '[class*=singleValue],[class*=single-value],[class*=multi-value__label],[class*=multiValue__label],.select2-selection__rendered,.select2-selection__choice,.choices__item[data-item]';
+    if (el.tagName !== 'INPUT') {
+      const own = [...el.querySelectorAll(VAL)].filter(isVisible);
+      if (own.length) return own.map((x) => norm(txt(x))).filter(Boolean).join(', ');
+    }
+    for (let a = el.parentElement, k = 0; a && k < 4; a = a.parentElement, k++) {
+      const v = [...a.querySelectorAll(VAL)].filter(isVisible);
+      if (v.length) return v.map((x) => norm(txt(x))).filter(Boolean).join(', ');
+      if (a.querySelector('[class*=placeholder i]')) break;
+    }
+    return '';
+  }
+  const isMulti = (el) => {
+    for (let a = el.parentElement, k = 0; a && k < 4; a = a.parentElement, k++) if (/(^|[\s_-])(is-)?multi($|[\s_-]|ple)/i.test(clsOf(a)) || a.getAttribute('aria-multiselectable') === 'true') return true;
+    return false;
+  };
 
   // pulsanti con sola icona: nome dedotto dalle classi (marcato con ~ perche' e' una stima)
   const ICONS = [['trash', 'elimina'], ['delete', 'elimina'], ['bin', 'elimina'], ['remove', 'rimuovi'], ['close', 'chiudi'], ['times', 'chiudi'], ['xmark', 'chiudi'],
@@ -259,6 +383,38 @@ export function collectInPage(opts) {
   })(document);
   const inc = new Set(all);
 
+  // riquadri interni scorsi dalla pagina (scrollTop alto: catalogo ad albero aperto sul nodo scelto): gli elementi
+  // sopra la parte in vista si segnano (up) e la vista li mette dopo
+  const scrolled = [];
+  {
+    const cs = document.querySelectorAll('div,section,ul,nav,aside,main,article');
+    for (let i = 0; i < Math.min(cs.length, 4000) && scrolled.length < 5; i++) {
+      const c = cs[i];
+      if (c.scrollTop > 300 && c.scrollHeight > c.clientHeight + 50) scrolled.push({ c, top: c.getBoundingClientRect().top });
+    }
+  }
+  const upOf = (el) => {
+    if (!scrolled.length) return 0;
+    for (const x of scrolled) if (x.c.contains(el)) return el.getBoundingClientRect().bottom < x.top - 4 ? 1 : 0;
+    return 0;
+  };
+
+  // <a class="btn">More</a> senza href ne' ruolo, con un gestore JS: e' un comando, prima non era elencato
+  {
+    const cand = document.querySelectorAll('a:not([href])');
+    for (let i = 0; i < Math.min(cand.length, 400); i++) {
+      const e = cand[i];
+      if (inc.has(e) || (e.parentElement && e.parentElement.closest(STRICT))) continue;
+      const t = (e.innerText || '').trim();
+      if (!t || t.length > 60) continue;
+      if (!/\b(btn|button)\b/i.test(e.getAttribute('class') || '') && getComputedStyle(e).cursor !== 'pointer') continue;
+      if (!isVisible(e)) continue;
+      seen.add(e);
+      all.push(e);
+      inc.add(e);
+    }
+  }
+
   // righe e celle cliccabili senza ruolo (tabelle Angular Material/PrimeNG: si clicca la riga per espanderla)
   const rowsC = new Set();
   {
@@ -330,6 +486,8 @@ export function collectInPage(opts) {
       const r = d.getBoundingClientRect();
       if (st.position === 'fixed' && r.width * r.height > 0.25 * innerWidth * innerHeight) modal = true;
     }
+    // pubblicita' a tutto schermo (Google "rewarded"/"vignette"): non e' una finestra della pagina, gli elementi restano
+    if (modal && (/#goog_rewarded|#google_vignette/.test(location.hash) || /^(advertisement|annuncio|pubblicit|anzeige|publicit|sponsor)/i.test((d.getAttribute('aria-label') || '').trim()) || d.querySelector('iframe[src*="googlesyndication"],iframe[src*="doubleclick"],iframe[id^="aswift"]'))) modal = false;
     if (modal) {
       modalEl = d;
       modalLabel = cut(d.getAttribute('aria-label') || txt(d.querySelector('h1,h2,h3,[role=heading]')), 40);
@@ -340,10 +498,11 @@ export function collectInPage(opts) {
   // regole applicate a testo senza accenti: it, en, fr, es, de, pt
   const STRONG = /(invi[ao]\b|invio|inoltr|trasmett|protocoll|conferm|\bpaga|pagament|acquist|elimin|cancell|rimuov|pubblic|\bfirm[ao]\b|\bsalva|approv|autorizz|submit|\bsend\b|confirm|\bpay\b|purchase|\bbuy\b|checkout|delete|remove|publish|\bsign\b|\bsave\b|place order|\btrash\b|envoyer|soumettre|confirmer|valider|supprimer|payer|acheter|commander|enregistrer|publier|signer|enviar|confirmar|eliminar|borrar|pagar|comprar|guardar|publicar|firmar|excluir|apagar|assinar|absenden|\bsenden|bestatigen|loschen|entfernen|bezahlen|zahlungspflichtig|kaufen|bestellen|speichern|veroffentlichen|unterschreiben|einreichen)/;
   const ACC = /^(accett|accept|agree|acconsent|j.?accepte|accepter|acepto|aceptar|aceito|aceitar|akzeptier|zustimm|einverstanden|ich stimme)/;
-  const NAVW = /^(avanti|continua|prosegui|successiv|next|cerca|ricerca|search|filtra|applica|vai\b|go\b|mostra|visualizza|indietro|back|precedente|accedi|login|log in|sign in|entra|ok\b|suivant|continuer|rechercher|chercher|retour|precedent|connexion|se connecter|siguiente|continuar|buscar|atras|anterior|iniciar sesion|entrar|proximo|seguinte|pesquisar|voltar|weiter|fortfahren|suchen|zuruck|anmelden|einloggen)/;
+  const NAVW = /^(avanti|continua|prosegui|successiv|next|cerca|ricerca|search|filtra|applica|vai\b|go\b|calcol|calcul|comput|convert|berechn|umrechn|encrypt|decrypt|encode|decode|cipher|decipher|cifra|decifra|codifica|decodifica|translate|traduci|solve|risolvi|simplify|semplifica|beautify|minify|format(ta)?\b|mostra|visualizza|indietro|back|precedente|accedi|login|log in|sign in|entra|ok\b|suivant|continuer|rechercher|chercher|retour|precedent|connexion|se connecter|siguiente|continuar|buscar|atras|anterior|iniciar sesion|entrar|proximo|seguinte|pesquisar|voltar|weiter|fortfahren|suchen|zuruck|anmelden|einloggen)/;
   const LOGIN = /^(sign in|log in|signin|login|accedi|anmelden|se connecter|iniciar sesion|entrar)\b/;
   const TERMS = /(accett|accept|agree|acconsent|consens|consent|dichiar|termini|condizioni|privacy|trattamento|conditions|declare|acepto|terminos|condiciones|consentimiento|datenschutz|einwillig|zustimm|akzeptier|bedingungen|aceito|termos|declaro|je declare|ich bestatige|erklare|rgpd|gdpr|dsgvo)/;
-  const isSearchForm = (f) => !!f && (f.getAttribute('role') === 'search' || !!f.querySelector('input[type=search]') || /cerca|ricerca|search|filtr|recherch|buscar|such|pesquis/.test(fold(f.getAttribute('aria-label'))));
+  // modulo di ricerca, oppure modulo GET dichiarato (calcolatori, filtri, conversioni): l'invio legge, non modifica nulla
+  const isSearchForm = (f) => !!f && (f.getAttribute('role') === 'search' || !!f.querySelector('input[type=search]') || /cerca|ricerca|search|filtr|recherch|buscar|such|pesquis/.test(fold(f.getAttribute('aria-label'))) || (f.getAttribute('method') || '').trim().toLowerCase() === 'get');
 
   // gruppi (righe di tabella, elementi di lista, card) per dare contesto ai nomi ripetuti
   const grpMap = new Map();
@@ -653,14 +812,17 @@ export function collectInPage(opts) {
     } else if (role === 'file') {
       value = el.files && el.files.length ? el.files.length + ' file' : '';
     } else if (formCtl) {
-      value = cut(el.value, 30);
+      value = cut(el.value || (role === 'combo' ? widgetValue(el) : ''), 30);
+    } else if (role === 'combo') {
+      value = cut(widgetValue(el), 30);
     } else if (role === 'edit') {
       value = cut(txt(el), 30);
     }
 
     // sensibilita: x = credenziali/pagamento (mai compilabile), p = identificativo, c = azione che richiede conferma
     const ac = el.getAttribute('autocomplete') || '';
-    const fname = fold(name);
+    // simboli davanti al testo del pulsante ("= Calculate", "» Avanti", "✓ Invia") non contano per riconoscerlo
+    const fname = fold(name).replace(/^[^\p{L}\p{N}]+/u, '');
     const idn = fold([el.getAttribute('name'), el.id, ac, name].join(' '));
     let s = '';
     if (formCtl || role === 'edit' || role === 'combo') {
@@ -679,6 +841,8 @@ export function collectInPage(opts) {
       }
     }
     if ((role === 'chk' || role === 'sw') && TERMS.test(fname)) s = 'c';
+    // rifiuto dei cookie (l'opzione che protegge la privacy): nessuna conferma, anche se e' il submit di un modulo
+    if (s === 'c' && /^(rifiuta|rifiuto|reject|decline|deny|refuse|tout refuser|refuser|rechazar|ablehnen|alle ablehnen|rejeitar|recusar|solo (i )?(cookie )?(necessari|tecnici)|only (necessary|essential))/.test(fname) && (el.closest('[id*=cmp i],[class*=cmp i],[id*=consent i],[class*=consent i],[id*=cookie i],[class*=cookie i]') || /cmp|consent|cookie/i.test(window.name + ' ' + location.href))) s = '';
 
     // dati per l'abbinamento dei parametri (non mostrati a Claude)
     let gx;
@@ -689,7 +853,7 @@ export function collectInPage(opts) {
       const labelled = (el.labels && el.labels.length) || el.getAttribute('aria-label') || el.getAttribute('aria-labelledby');
       if (!labelled) for (let p = el.previousSibling, k = 0; p && k < 3 && !near; p = p.previousSibling, k++) if (p.nodeType === 3 || (p.nodeType === 1 && !p.matches(SEL + ',label'))) near = norm(p.textContent);
       gx = {
-        full: name.endsWith('…') ? cut(nameFull(el), 200) : undefined,
+        full: name.includes('…') ? cut(nameFull(el), 200) : undefined,
         ph: el.getAttribute('placeholder') || '',
         nm: el.getAttribute('name') || el.getAttribute('id') || '',
         ty: (el.getAttribute('type') || tag).toLowerCase(),
@@ -697,8 +861,10 @@ export function collectInPage(opts) {
         near: cut(near, 60),
         leg: cut(fs ? txt(fs.querySelector('legend')) || sectionOf(el) : sectionOf(el), 40),
         opts: tag === 'select' ? [...el.options].slice(0, 400).map((o) => cut(o.label || o.text, 60)) : undefined,
-        grpName: role === 'rad' ? el.name || '' : undefined,
-        glab: role === 'rad' ? radioGroupLabel(el) : undefined,
+        grpName: role === 'rad' || role === 'chk' ? el.name || '' : undefined,
+        glab: role === 'rad' || role === 'chk' ? radioGroupLabel(el) || (groupBox(el) ? (besideLabel(el, true, groupBox(el)) || {}).text : '') || '' : undefined,
+        vis: !(el.labels && el.labels.length) && !el.getAttribute('aria-label') && /^(text|area|sel|combo|num|date)$/.test(role) ? (besideLabel(el, false) || {}).text || undefined : undefined,
+        multi: tag === 'select' ? el.multiple || undefined : role === 'combo' ? isMulti(el) || undefined : undefined,
         grp: role === 'sel' || role === 'text' || role === 'num' ? partGroupLabel(el) : undefined,
       };
     }
@@ -728,6 +894,13 @@ export function collectInPage(opts) {
 
     items.push({
       id, role, name, value, checked, flags, s, reg, options, ctx, grp, gx,
+      up: upOf(el) || undefined,
+      sub: (tag === 'button' || tag === 'input') && el.type === 'submit' && el.form ? 1 : undefined,
+      // titolo diverso dal testo ("Pandina (2024 – )" con title "Fiat Pandina"): vale per trovarlo col nome, non si mostra
+      tt: (() => {
+        const t = (el.getAttribute('title') || '').replace(/\s+/g, ' ').trim();
+        return t && t.length <= 80 && t !== name ? t : undefined;
+      })(),
       href: role === 'link' && typeof el.href === 'string' ? el.href : '',
       inForm: !!el.form,
       hid: dz ? 1 : undefined,
@@ -847,7 +1020,7 @@ export function dismissPopupInPage() {
 }
 
 /** Rifiuta i cookie non essenziali (opzione piu' protettiva della privacy). */
-export function dismissCookiesInPage() {
+export function dismissCookiesInPage(stage) {
   const norm = (s) => (s || '').replace(/\s+/g, ' ').trim();
   const vis = (e) => {
     const r = e.getBoundingClientRect();
@@ -860,20 +1033,64 @@ export function dismissCookiesInPage() {
   for (const sel of direct) {
     const el = document.querySelector(sel);
     if (el && vis(el)) {
-      el.click();
+      // clic dopo il ritorno: se il banner e' un iframe che si toglie da solo, la risposta arriva lo stesso
+      setTimeout(() => el.click(), 0);
       return sel;
     }
   }
-  const boxes = document.querySelectorAll('[id*=cookie i],[class*=cookie i],[id*=consent i],[class*=consent i],[id*=gdpr i],[class*=gdpr i],[role=dialog]');
+  const boxes = [...document.querySelectorAll('[id*=cookie i],[class*=cookie i],[id*=consent i],[class*=consent i],[id*=gdpr i],[class*=gdpr i],[id*=cmp- i],[class*=cmp- i],[id*=-cmp i],[class*=-cmp i],[role=dialog]')];
+  // documento che e' esso stesso la finestra di consenso (iframe di una CMP, es. "fast-cmp-iframe")
+  if (window !== window.top && /cmp|consent|cookie|gdpr|privacy/i.test(window.name + ' ' + location.href) && document.body) boxes.push(document.body);
+  // pulsanti veri e, nelle CMP che li disegnano con div (Snigel: div#sn-b-custom, div#sn-b-save), elementi foglia col testo corto
+  // prima i pulsanti veri; i div/span (Snigel) solo se non stanno dentro un pulsante e non ne contengono uno: il clic su un
+  // contenitore col testo "Rifiutare" non arriva al <button> che ha l'azione (W3Schools, fast-cmp)
+  const REAL = 'button,a,[role=button],input[type=button],input[type=submit]';
+  const cands = (c) => {
+    const real = [...c.querySelectorAll(REAL)];
+    const leaf = [...c.querySelectorAll('div,span')].filter((e) => e.childElementCount <= 1 && !e.closest(REAL) && !e.querySelector(REAL) && norm(e.innerText).length > 1 && norm(e.innerText).length <= 50);
+    return real.concat(leaf);
+  };
   for (const c of boxes) {
     if (!vis(c)) continue;
-    for (const b of c.querySelectorAll('button,a,[role=button],input[type=button],input[type=submit]')) {
+    for (const b of cands(c)) {
       if (!vis(b)) continue;
       if (REJ.test(fold(b.innerText || b.textContent || b.value))) {
-        b.click();
+        setTimeout(() => b.click(), 0);
         return norm(b.innerText || b.textContent || b.value);
       }
     }
+  }
+  // Banner senza "Rifiuta" (Google Funding Choices: solo "Acconsento" e "Gestisci le opzioni"): come farebbe una persona,
+  // si aprono le opzioni e si conferma senza spuntare nulla. Primo giro: clic su "Gestisci"; secondo giro (stage "save"):
+  // si tolgono eventuali consensi gia' spuntati e si clicca "Conferma le scelte" / "Salva"
+  const btns = (c) => cands(c).filter(vis);
+  const txt = (b) => fold(b.innerText || b.textContent || b.value || b.getAttribute('aria-label'));
+  if (stage === 'save') {
+    const SAVE = /^(conferma( le)? (mie )?scelte|conferma( la)? selezione|salva( le)? (mie )?(scelte|preferenze|impostazioni)|salva ed esci|confirm (my )?(choices|selection)|save (my )?(choices|preferences|settings|selection)|save and (exit|close)|enregistrer( mes choix)?|confirmer (mes )?choix|valider( mes choix)?|auswahl (speichern|bestatigen)|einstellungen speichern|speichern|guardar( y salir| preferencias| seleccion)?|confirmar( seleccion| mis opciones)?)$/;
+    for (const c of boxes) {
+      if (!vis(c)) continue;
+      const save = btns(c).find((b) => SAVE.test(txt(b)));
+      if (!save) continue;
+      // nessun consenso parte spuntato: se la pagina ne spunta qualcuno lo si toglie (l'interesse legittimo resta com'e')
+      for (const x of c.querySelectorAll('input[type=checkbox]:checked,[role=switch][aria-checked=true]')) {
+        const lab = fold((x.labels && x.labels[0] && x.labels[0].innerText) || x.getAttribute('aria-label') || '');
+        if (/consen/.test(lab) && !/legittim|legitimate|berechtigt|legitime/.test(lab)) x.click();
+      }
+      setTimeout(() => save.click(), 0);
+      return norm(save.innerText || save.textContent || save.value);
+    }
+    return '';
+  }
+  const ACC = /^(accett|acconsent|accept|agree|allow all|consent|i agree|j.accepte|tout accepter|accepter|aceptar|acepto|akzeptieren|alle akzeptieren|zustimmen|einverstanden)/;
+  const MANAGE = /^(gestisci( le)? (opzioni|preferenze|impostazioni|scelte)|gestisci|personalizza( le)?( (scelte|opzioni|preferenze|impostazioni))?|impostazioni( dei)? cookie|preferenze( dei)? cookie|manage (options|preferences|settings|choices|cookies)|customi[sz]e( settings| choices)?|cookie (settings|preferences)|more options|options|personnaliser|gerer (mes )?(choix|preferences|options)|parametrer|einstellungen( verwalten)?|optionen verwalten|anpassen|configurar|personalizar|gestionar( opciones)?|mas opciones)$/;
+  for (const c of boxes) {
+    if (!vis(c)) continue;
+    const bs = btns(c);
+    if (!bs.some((b) => ACC.test(txt(b)))) continue;
+    const m = bs.find((b) => MANAGE.test(txt(b)));
+    if (!m) continue;
+    setTimeout(() => m.click(), 0);
+    return 'MANAGE:' + norm(m.innerText || m.textContent || m.value);
   }
   return '';
 }
@@ -896,8 +1113,20 @@ export function addedTextInPage(max) {
     if (e.checkVisibility && !e.checkVisibility()) continue;
     if (e.closest('[aria-hidden="true"],[role=listbox],[role=option]')) continue;
     if (e.matches('input,select,textarea,option,button,a')) continue;
-    const t = ('innerText' in e ? e.innerText : e.textContent || '').replace(/\s+/g, ' ').trim();
+    let t = ('innerText' in e ? e.innerText : e.textContent || '').replace(/\s+/g, ' ').trim();
     if (t.length < 2 || codey(t)) continue;
+    // valore corto comparso da solo ("15 - 50", "Female", "42"): senza la sua etichetta il modello non sa a cosa si riferisce.
+    // Si prende il primo contenitore poco piu' grande che lo contiene ("Gender : Female | Age : 15 - 50"), se resta corto
+    if (t.length <= 30 && !/[:=]/.test(t)) {
+      let a = e.parentElement;
+      for (let k = 0; a && k < 3 && a !== document.body; k++, a = a.parentElement) {
+        if (a.matches('button,a,select,option,[role=listbox],[role=option],[role=menu]')) break;
+        const at = (a.innerText || '').replace(/[ \t]+/g, ' ').replace(/\s*\n\s*/g, ' | ').replace(/^( \| )+|( \| )+$/g, '').trim();
+        if (at.length > 160) break;
+        if (at.length > t.length + 1 && at.includes(t)) { t = at; break; }
+      }
+    }
+    if (out.includes(t)) continue;
     out.push(t.length > 160 ? t.slice(0, 159) + '…' : t);
     total += Math.min(t.length, 160);
     if (out.length >= max || total > 480) break;
@@ -906,6 +1135,64 @@ export function addedTextInPage(max) {
 }
 
 export function readTextInPage(a) {
+  const unmark = (() => {
+    // date scritte solo nell'attributo (GitHub <relative-time> con il testo nello shadow DOM, "5 days ago", "Dec 1"):
+    // durante la lettura si aggiunge la data ISO accanto all'elemento, poi si toglie (la pagina resta com'era)
+    const tmp = [];
+    try {
+      for (const t of document.querySelectorAll('time[datetime],relative-time[datetime],local-time[datetime],time-ago[datetime]')) {
+        const iso = (t.getAttribute('datetime') || '').trim().slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
+        const vis = (t.innerText || '').trim();
+        if (/\b(1[89]|20)\d{2}\b/.test(vis)) continue;
+        const sp = document.createElement('span');
+        sp.textContent = vis ? ' (' + iso + ')' : ' ' + iso;
+        t.after(sp);
+        tmp.push(sp);
+        if (tmp.length >= 200) break;
+      }
+    } catch {}
+    return () => {
+      for (const sp of tmp) sp.remove();
+    };
+  })();
+  try {
+    return readTextInner(a);
+  } finally {
+    unmark();
+  }
+  function readTextInner(a) {
+  // un <select> visibile compare nel testo con tutte le opzioni, una per riga (32 giorni, 128 anni...): la sequenza si
+  // sostituisce con l'opzione scelta e il numero di opzioni (l'elenco resta in browse_read describe)
+  function dropSelectOptions(text, root) {
+    const sels = [...(root || document).querySelectorAll('select')].filter((x) => x.options.length > 6 && (!x.checkVisibility || x.checkVisibility()));
+    if (!sels.length) return text;
+    const n = (x) => (x || '').replace(/\s+/g, ' ').trim();
+    const lines = text.split('\n');
+    for (const x of sels.slice(0, 60)) {
+      const seq = [...x.options].map((o) => n(o.text)).filter(Boolean);
+      if (seq.length < 6) continue;
+      for (let i = 0; i < lines.length; i++) {
+        if (n(lines[i]) !== seq[0]) continue;
+        // righe vuote tra le opzioni (opzioni vuote, gruppi) si saltano
+        let k = 1;
+        let j = i + 1;
+        while (k < seq.length && j < lines.length) {
+          if (!n(lines[j])) j++;
+          else if (n(lines[j]) === seq[k]) {
+            k++;
+            j++;
+          } else break;
+        }
+        if (k < seq.length) continue;
+        const cur = [...x.selectedOptions].map((o) => n(o.text)).join(', ') || seq[0];
+        lines.splice(i, j - i, `${cur} (menu: ${seq.length} opzioni)`);
+        break;
+      }
+    }
+    return lines.join('\n');
+  }
+
   const reg = window.__cb;
   const codey = (t) => t.length > 30 && (((t.match(/[{};=]/g) || []).length >= 4 && (t.match(/[{};=]/g) || []).length / t.length > 0.05 && /[{;]/.test(t)) || /\bfunction\s*\(|=>\s*\{|\b(var|const|let)\s+[\w$]+\s*=[^=]|\b(window|document)\.[a-zA-Z]+\s*(\(|=[^=])|^\s*[{[]\s*"[\w$-]+"\s*:/.test(t));
   // le righe di codice si tolgono; restano intatte se si legge apposta un elemento (ref/selector) che contiene codice
@@ -917,11 +1204,47 @@ export function readTextInPage(a) {
       .replace(/[ \t]+/g, ' ')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
+  if (a.selector && !a.ref) {
+    // selettore CSS con piu' corrispondenze: conteggio e una riga per elemento (estrazione precisa senza eseguire codice)
+    let els;
+    try {
+      els = [...document.querySelectorAll(a.selector)];
+    } catch {
+      return { err: 'selettore CSS non valido' };
+    }
+    const vis = els.filter((e) => (e.getClientRects ? e.getClientRects().length > 0 : true));
+    const list = vis.length ? vis : els;
+    if (list.length > 1) {
+      // righe lunghe accorciate tenendo inizio e fine (autore, prezzo, data stanno spesso in fondo); max: testo intero
+      // ogni blocco interno (testo, autore, prezzo, data) resta, quelli lunghi si accorciano a 60 caratteri
+      const short = (x) => {
+        if (a.full || x.length <= 160) return x;
+        const y = x.split(' · ').map((p) => (p.length > 60 ? p.slice(0, 59).trimEnd() + '…' : p)).join(' · ');
+        return y.length > 240 ? y.slice(0, 239) + '…' : y;
+      };
+      const lines = list.map((e, i) => `${i + 1}. ${short(tidy('innerText' in e ? e.innerText : e.textContent).replace(/\s*\n\s*/g, ' · '))}`);
+      const t = `${list.length} elementi${lines.some((l) => l.includes('…')) ? ' (righe lunghe accorciate; "max" per il testo intero)' : ''}\n` + lines.join('\n');
+      // elenco lungo tagliato: si tengono anche le ultime 3 righe ("l'ultimo", "il totale" stanno in fondo)
+      if (!a.offset && t.length > a.maxChars && lines.length > 8) {
+        const tail = lines.slice(-3);
+        const tailLen = tail.join('\n').length + 80;
+        if (tailLen < a.maxChars / 2) {
+          let head = t.slice(0, a.maxChars - tailLen);
+          head = head.slice(0, head.lastIndexOf('\n'));
+          const shown = head.split('\n').length - 1;
+          const from = head.length + 1;
+          const x = head + `\n… righe ${shown + 1}-${lines.length - 3} omesse (offset:${from})\n` + tail.join('\n');
+          return { total: x.length, text: x };
+        }
+      }
+      return { total: t.length, text: t.slice(a.offset, a.offset + a.maxChars) };
+    }
+  }
   if (a.ref || a.selector) {
     const el = a.ref ? reg && reg.byId.get(a.ref) : document.querySelector(a.selector);
     if (!el) return { err: 'elemento non trovato' };
     const raw = 'innerText' in el ? el.innerText : el.textContent;
-    const t = tidy(raw, /^(PRE|CODE)$/.test(el.tagName) || el.closest('pre,code'));
+    const t = dropSelectOptions(tidy(raw, /^(PRE|CODE)$/.test(el.tagName) || el.closest('pre,code')), el);
     return { total: t.length, text: t.slice(a.offset, a.offset + a.maxChars) };
   }
   // contenuto principale: senza menu, intestazioni, piè di pagina, banner dei cookie e blocchi fatti quasi solo di link
@@ -971,7 +1294,91 @@ export function readTextInPage(a) {
     t = tidy(document.body.innerText);
     cut = 0;
   }
+  t = dropSelectOptions(t);
   return { total: t.length, text: t.slice(a.offset, a.offset + a.maxChars), cut };
+  }
+}
+
+/** Testo di tutta la pagina (find con url), con le date degli elementi <time>. */
+export function bodyTextInPage() {
+  const unmark = (() => {
+    // date scritte solo nell'attributo (GitHub <relative-time> con il testo nello shadow DOM, "5 days ago", "Dec 1"):
+    // durante la lettura si aggiunge la data ISO accanto all'elemento, poi si toglie (la pagina resta com'era)
+    const tmp = [];
+    try {
+      for (const t of document.querySelectorAll('time[datetime],relative-time[datetime],local-time[datetime],time-ago[datetime]')) {
+        const iso = (t.getAttribute('datetime') || '').trim().slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
+        const vis = (t.innerText || '').trim();
+        if (/\b(1[89]|20)\d{2}\b/.test(vis)) continue;
+        const sp = document.createElement('span');
+        sp.textContent = vis ? ' (' + iso + ')' : ' ' + iso;
+        t.after(sp);
+        tmp.push(sp);
+        if (tmp.length >= 200) break;
+      }
+    } catch {}
+    return () => {
+      for (const sp of tmp) sp.remove();
+    };
+  })();
+  try {
+    return document.body ? document.body.innerText : '';
+  } finally {
+    unmark();
+  }
+}
+
+/** pick senza suggerimenti riconosciuti: cerca sotto il campo attivo una lista con classe da suggerimenti (suggest,
+ * autocomplete, typeahead, results, dropdown...) e marca con data-cb-pick l'elemento piu' interno che contiene il testo. */
+export function nearSuggestInPage(text) {
+  for (const o of document.querySelectorAll('[data-cb-pick]')) o.removeAttribute('data-cb-pick');
+  const norm = (x) => (x || '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const want = norm(text);
+  if (!want) return false;
+  const a = document.activeElement;
+  const ar = a && a !== document.body && a !== document.documentElement ? a.getBoundingClientRect() : null;
+  const shown = (e) => {
+    const r = e.getBoundingClientRect();
+    if (r.width < 2 || r.height < 2) return false;
+    const st = getComputedStyle(e);
+    return st.visibility !== 'hidden' && st.display !== 'none' && +st.opacity > 0.05;
+  };
+  const SEL = '[class*=suggest i],[id*=suggest i],[class*=autocomplet i],[id*=autocomplet i],[class*=typeahead i],[class*=complet i],[class*=lookup i],[class*=dropdown i],[class*=result i],[id*=result i],[class*=predict i],[class*=hint i]';
+  let best = null;
+  let bestScore = -Infinity;
+  let n = 0;
+  for (const c of document.querySelectorAll(SEL)) {
+    if (++n > 400) break;
+    if (/^(INPUT|TEXTAREA|SELECT|OPTION|FORM|BODY|HTML|SCRIPT|STYLE)$/.test(c.tagName) || (a && c.contains(a)) || !shown(c)) continue;
+    const r = c.getBoundingClientRect();
+    // vicino al campo: sotto (o subito sopra, liste che si aprono verso l'alto) e sovrapposto in orizzontale
+    if (ar && (r.top > ar.bottom + 450 || r.bottom < ar.top - 450 || r.right < ar.left - 20 || r.left > ar.right + 20)) continue;
+    if (!norm(c.innerText).includes(want)) continue;
+    // l'elemento piu' interno con tutto il testo (la riga, non il <b> che evidenzia una parte)
+    let it = c;
+    for (let go = true; go; ) {
+      go = false;
+      for (const k of it.children) {
+        if (shown(k) && norm(k.innerText).includes(want)) {
+          it = k;
+          go = true;
+          break;
+        }
+      }
+    }
+    if (it === c && c.children.length > 1) continue;
+    const t = norm(it.innerText);
+    const ir = it.getBoundingClientRect();
+    const score = (t === want ? 3 : t.startsWith(want) ? 2 : 1) * 1000 - (ar ? Math.abs(ir.top - ar.bottom) : 0) - t.length;
+    if (score > bestScore) {
+      best = it;
+      bestScore = score;
+    }
+  }
+  if (!best) return false;
+  best.setAttribute('data-cb-pick', '1');
+  return true;
 }
 
 export function readTableInPage(a) {
@@ -1009,16 +1416,161 @@ export function readTableInPage(a) {
 }
 
 export function findTextInPage(a) {
-  const t = (document.body.innerText || '').split('\n');
+  const unmark = (() => {
+    // date scritte solo nell'attributo (GitHub <relative-time> con il testo nello shadow DOM, "5 days ago", "Dec 1"):
+    // durante la lettura si aggiunge la data ISO accanto all'elemento, poi si toglie (la pagina resta com'era)
+    const tmp = [];
+    try {
+      for (const t of document.querySelectorAll('time[datetime],relative-time[datetime],local-time[datetime],time-ago[datetime]')) {
+        const iso = (t.getAttribute('datetime') || '').trim().slice(0, 10);
+        if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
+        const vis = (t.innerText || '').trim();
+        if (/\b(1[89]|20)\d{2}\b/.test(vis)) continue;
+        const sp = document.createElement('span');
+        sp.textContent = vis ? ' (' + iso + ')' : ' ' + iso;
+        t.after(sp);
+        tmp.push(sp);
+        if (tmp.length >= 200) break;
+      }
+    } catch {}
+    return () => {
+      for (const sp of tmp) sp.remove();
+    };
+  })();
+  let t;
+  try {
+    t = (document.body.innerText || '').split('\n');
+  } finally {
+    unmark();
+  }
   // "a|b|c": basta una delle alternative
   const qs = String(a.query).toLowerCase().split('|').map((s) => s.trim()).filter(Boolean);
   const hits = [];
-  for (const line of t) {
-    const l = line.replace(/\s+/g, ' ').trim();
+  const clean = (x) => (x || '').replace(/\s+/g, ' ').trim();
+  let lastPre = '';
+  // riga di codice finita nel testo della pagina (script pubblicitari scritti come testo): non e' contenuto
+  const code = (x) => x.length > 120 && (/^[!(]*\s*(function\s*\(|var\s|let\s|const\s|window\.|document\.)/.test(x) || (x.match(/[{};=]/g) || []).length > x.length / 15);
+  for (let i = 0; i < t.length; i++) {
+    const l = clean(t[i]);
     const low = l.toLowerCase();
-    if (l && qs.some((q) => low.includes(q))) {
-      hits.push(l.length > 160 ? l.slice(0, 159) + '…' : l);
+    if (l && !code(l) && qs.some((q) => low.includes(q))) {
+
+      // etichetta corta (riga di infobox o di scheda tecnica, "• Total"): il valore sta nella riga dopo
+      let next = '';
+      let nj = -1;
+      // in una tabella la riga dopo si unisce solo se non e' un'altra riga (valore andato a capo nella cella)
+      if (l.length <= 40) for (let j = i + 1; j < t.length && j <= i + 3 && !next; j++) {
+        if (t[i].includes('\t') && (t[j].includes('\t') || (clean(t[j]) && !(clean(t[j]).length <= 30 && /\d/.test(t[j]))))) break;
+        next = clean(t[j]);
+        nj = j;
+      }
+      // intestazione senza numeri seguita da una riga senza numeri ("Downloads" | "Full stats →"): il numero sta poco sotto ("Total 10.1B")
+      if (next && nj > 0 && !t[i].includes('\t') && !/\d/.test(l) && !/\d/.test(next)) for (let j = nj + 1; j < t.length && j <= nj + 2; j++) {
+        const z = clean(t[j]);
+        if (!z) continue;
+        if (/\d/.test(z) && z.length <= 60) next += ' | ' + z;
+        break;
+      }
+      let line = next && next.length <= 160 ? l + ' | ' + next : l;
+      // voce puntata di un gruppo ("• Total" sotto "Population (2026)"): si antepone l'intestazione del gruppo
+      if (/^[•·\-–]\s/.test(l)) for (let j = i - 1; j >= 0 && j >= i - 8; j--) {
+        const h = clean(t[j]);
+        if (h && !/^[•·\-–]\s/.test(h) && !/^[\d.,\s%()]+$/.test(h)) {
+          if (h.length <= 60 && !h.toLowerCase().includes(qs[0])) line = h + ' › ' + line;
+          break;
+        }
+      }
+      // riga di tabella: si antepongono l'intestazione della tabella e le righe corte sopra (data, unita', "valori in euro")
+      if (t[i].includes('\t')) {
+        let head = '';
+        let j = i - 1;
+        for (; j >= 0 && j >= i - 400; j--) {
+          const raw = t[j];
+          if (raw.includes('\t')) head = raw;
+          else if (clean(raw) && !/^[\d.,\s%()+\-–]+$/.test(clean(raw))) break;
+        }
+        const ctx = [];
+        for (; j >= 0 && ctx.length < 2 && j >= i - 420; j--) {
+          const c = clean(t[j]);
+          if (!c) continue;
+          if (t[j].includes('\t') || c.length > 80) break;
+          ctx.unshift(c.length > 60 ? c.slice(0, 59) + '…' : c);
+        }
+        // la prima riga e' un'intestazione solo se non contiene numeri da sola in una cella (altrimenti e' gia' un dato)
+        if (head.split('\t').some((x) => /^\s*[-+]?[\d.,]+\s*%?\s*$/.test(x))) head = '';
+        const h = clean(head.replace(/\t+/g, ' | '));
+        const hl = h && h !== l && !h.toLowerCase().includes(low.slice(0, 20)) ? (h.length > 60 ? h.slice(0, 59) + '…' : h) : '';
+        const pre = [ctx.join(' · '), hl].filter(Boolean).join(' › ');
+        // stessa tabella della riga trovata prima: il contesto non si ripete
+        if (pre && pre !== lastPre) line = pre + ' › ' + line;
+        if (pre) lastPre = pre;
+      }
+      hits.push(line.length > 260 ? line.slice(0, 259) + '…' : line);
       if (hits.length >= a.max) break;
+    }
+  }
+  // link o voce di elenco trovati con pochi fratelli dello stesso tipo che non contengono la parola
+  // ("Panda III" accanto a "Pandina (2024 – )"): si elencano, come nel blocco che vede chi guarda la pagina
+  if (hits.length && hits.length <= 8) {
+    const shown = new Set();
+    const els = document.querySelectorAll('a, li');
+    for (let k = 0; k < els.length && k < 6000; k++) {
+      const e = els[k];
+      const tx = clean(e.innerText);
+      if (!tx || tx.length > 80 || !qs.some((q) => tx.toLowerCase().includes(q))) continue;
+      const par = e.parentElement;
+      if (!par || shown.has(par) || e.closest('nav, header, footer, [role=navigation], [role=menu]')) continue;
+      const sib = [...par.children].filter((c) => c !== e && c.tagName === e.tagName);
+      if (!sib.length || sib.length > 7) continue;
+      const add = sib.map((c) => clean(c.innerText)).filter((x) => x && x.length <= 60 && x !== '…' && !qs.some((q) => x.toLowerCase().includes(q)));
+      if (!add.length) continue;
+      shown.add(par);
+      const h = hits.findIndex((x) => x.startsWith(tx.slice(0, 40)));
+      if (h >= 0) hits[h] += ' · accanto: ' + add.slice(0, 5).join(' · ');
+    }
+  }
+  // riga trovata che e' un link o un pulsante gia' numerato: si aggiunge il ref, cosi' si clicca senza un'altra vista
+  const reg = window.__cb && window.__cb.byEl;
+  if (reg && hits.length) {
+    const byText = new Map();
+    const els = document.querySelectorAll('a[href],button,[role=link],[role=button]');
+    for (let k = 0; k < els.length && k < 8000; k++) {
+      const id = reg.get(els[k]);
+      if (!id) continue;
+      const tx = clean(els[k].innerText);
+      if (tx && tx.length <= 160 && !byText.has(tx)) byText.set(tx, id);
+    }
+    for (let k = 0; k < hits.length; k++) {
+      const head = hits[k].split(' | ')[0].split(' · ')[0].split(' › ').pop();
+      const id = byText.get(head);
+      if (id) hits[k] += ` [${id}]`;
+    }
+  }
+  if (!hits.length && a.words) {
+    // nessuna riga con la frase intera ("Napoli superficie km"): righe con le singole parole, prima quelle con piu' parole
+    const STOP = /^(di|da|del|della|dei|il|la|le|lo|gli|un|una|ed?|od?|of|the|an?|and|or|in|on|for|to|with|per|con|su|at|by)$/;
+    const fold = (x) => clean(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+    const words = [...new Set(qs.flatMap((q) => fold(q).split(/\s+/)).filter((w) => w.length >= 2 && !STOP.test(w)))];
+    if (words.length >= 2) {
+      const scored = [];
+      for (let i = 0; i < t.length; i++) {
+        const l = clean(t[i]);
+        if (!l || l.length > 300) continue;
+        const low = fold(l);
+        const n = words.filter((w) => low.includes(w)).length;
+        if (n) scored.push({ n, i, l });
+      }
+      scored.sort((x, y) => y.n - x.n || x.i - y.i);
+      const best = scored.length ? scored[0].n : 0;
+      for (const x of scored.slice(0, Math.min(a.max, 12))) {
+        if (best >= 2 && x.n < 2 && hits.length >= 4) break;
+        // etichetta corta: il valore sta nella riga dopo (come sopra)
+        let next = '';
+        if (x.l.length <= 40) for (let j = x.i + 1; j < t.length && j <= x.i + 3 && !next; j++) next = clean(t[j]);
+        const line = next && next.length <= 100 ? x.l + ' | ' + next : x.l;
+        hits.push(line.length > 200 ? line.slice(0, 199) + '…' : line);
+      }
+      if (hits.length) return { hits, words: true };
     }
   }
   return { hits };
@@ -1691,6 +2243,22 @@ export function challengeInPage() {
   if (puzzle && puzzle.getBoundingClientRect().height > 120) return { kind: kindOf(puzzle.src), block: true };
   const shortPage = body.length < 900 && document.querySelectorAll('input:not([type=hidden]),select,textarea').length < 3 && document.links.length < 8;
   if (WALL.test(title) ? body.length < 2500 || shortPage : shortPage && WALL.test(body)) return { kind: 'anti-bot', block: true };
+  // muro dentro il sito: intestazione e piede normali (molti link), ma il contenuto principale e' solo la richiesta di
+  // verifica (Open Library: "Verifica di essere un umano per continuare"); la pagina intera non e' corta
+  if (WALL.test(body)) {
+    const m = document.querySelector('main,[role=main]');
+    let core = m && onScreen(m) ? m.innerText || '' : '';
+    if (!core) {
+      core = (document.body && document.body.innerText) || '';
+      for (const e of document.querySelectorAll('header,nav,footer,[role=banner],[role=navigation],[role=contentinfo]')) {
+        const x = e.innerText || '';
+        if (x.length > 20) core = core.replace(x, ' ');
+      }
+    }
+    core = core.replace(/\s+/g, ' ').trim();
+    const fields = (m || document).querySelectorAll('input:not([type=hidden]):not([type=search]),select,textarea').length;
+    if (core.length < 400 && WALL.test(core) && fields < 3) return { kind: 'anti-bot', block: true };
+  }
 
   // 2) riquadri dentro un modulo
   const RESP = '[name="g-recaptcha-response"],[name="h-captcha-response"],[name="cf-turnstile-response"],[name="frc-captcha-solution"],[name="mtcaptcha-verifiedtoken"]';

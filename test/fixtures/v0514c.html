@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><title>Modulo 0514c</title>
+<style>
+  [hidden] { display: none !important; }
+  .cookie-consent { position: fixed; inset: 0; background: rgba(0,0,0,.4); z-index: 50; display: flex; align-items: flex-end; }
+  .cookie-consent .box { background: #fff; padding: 16px; width: 100%; }
+</style>
+</head>
+<body>
+<main>
+<h1>Ordine</h1>
+<!-- modulo GET: dopo l'invio l'URL contiene i valori (deve restare leggibile nell'intestazione) -->
+<form id="f" action="/v0514c.html" method="get">
+  <label>Nome <input name="nome_completo_del_cliente"></label>
+  <label>Indirizzo <input name="indirizzo_di_consegna_completo"></label>
+  <label>Stati <select name="stati" id="ms" multiple size="5"><option>California</option><option>Florida</option><option>New Jersey</option><option>Ohio</option><option>Texas</option></select></label>
+  <button type="submit">Invia ordine</button>
+</form>
+<p id="out"></p>
+<button type="button" id="show">Mostra informativa</button>
+<a href="#a">Link uno</a> <a href="#b">Link due</a> <a href="#c">Link tre</a> <a href="#d">Link quattro</a>
+</main>
+<div id="ck" class="cookie-consent" hidden><div class="box"><p>We use cookies to personalise content and ads, to provide social media features and to analyse our traffic.</p>
+<button type="button" onclick="ck.hidden=true">Allow all</button> <button type="button" onclick="ck.hidden=true">Deny</button></div></div>
+<script>
+const ms = document.getElementById('ms');
+// la lista reagisce solo ai clic sulle opzioni (come la demo LambdaTest), non all'evento change
+ms.addEventListener('click', (e) => { if (e.target.tagName === 'OPTION') document.getElementById('out').textContent = 'Clicked: ' + [...ms.selectedOptions].map((o) => o.text).join(','); });
+document.getElementById('show').onclick = () => { document.getElementById('ck').hidden = false; };
+const q = new URLSearchParams(location.search);
+if (q.has('nome_completo_del_cliente')) document.getElementById('out').textContent = 'Ricevuto: ' + q.toString();
+</script>
+</body>
+</html>

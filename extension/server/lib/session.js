@@ -4,7 +4,7 @@ import fs from 'node:fs';
 import { chromium } from 'playwright-core';
 import * as P from './page-script.js';
 import { renderView, renderDiff, snapKeys, lineOf, estTokens, readCover, filterAlts, matchesFilter } from './render.js';
-import { fold, similarity, choice, decide, PRESETS } from './engine.js';
+import { fold, similarity, choice, decide, PRESETS, splitList } from './engine.js';
 import { runTask } from './task.js';
 import { cdpAlive, findRunningChrome, launchRealChrome, userDataDirs } from './realchrome.js';
 import { pdfText } from './pdf.js';
@@ -208,6 +208,13 @@ export function loadConfig(env = process.env) {
 
 // quiete minima dopo l'ultima richiesta di rete (ms)
 const NET_QUIET = 60;
+const ROLE_ALIAS = {
+  button: ['btn', 'clk', 'summary'], btn: ['btn', 'clk', 'summary'], link: ['link'], a: ['link'],
+  radio: ['rad'], radiobutton: ['rad'], checkbox: ['chk', 'sw'], switch: ['sw', 'chk'],
+  textbox: ['text', 'area', 'edit', 'num', 'date', 'pwd'], input: ['text', 'area', 'edit', 'num', 'date', 'pwd'], textarea: ['area', 'text'], searchbox: ['text'], spinbutton: ['num', 'text'],
+  combobox: ['combo', 'sel'], select: ['sel', 'combo'], listbox: ['sel', 'combo'], option: ['opt'], menuitem: ['menu', 'opt', 'link', 'btn'],
+  tab: ['tab'], slider: ['range'],
+};
 const ACTIONS = ['click', 'fill', 'type', 'select', 'check', 'press', 'pick', 'hover', 'scroll', 'wait', 'waitFor', 'goto', 'back', 'tab', 'upload', 'dialog', 'find', 'read'];
 const PICK_SEL = [
   '[role=option]', '[role=listbox] li', '.ui-menu-item', '.autocomplete-suggestion', '.tt-suggestion', '.pac-item',
@@ -621,14 +628,20 @@ export class Session {
       const type = d.type();
       const msg = d.message().replace(/\s+/g, ' ').slice(0, 200);
       const accept = type === 'alert' || type === 'beforeunload' || this.dialogAccept;
+      const answer = this.dialogText;
       this.dialogAccept = false;
+      this.dialogText = undefined;
+      const typed = accept && type === 'prompt' && answer !== undefined;
       try {
-        if (accept) await d.accept();
+        if (typed) await d.accept(answer);
+        else if (accept) await d.accept();
         else await d.dismiss();
       } catch {}
       this.events.push(
         `finestra ${type} "${msg}" -> ${accept ? 'accettata' : 'annullata'}` +
-          (!accept ? ' (per accettarla: passo {"dialog":"accept","confirm":true} poi ripeti l\'azione)' : '')
+          (typed ? ` con il testo "${String(answer).slice(0, 60)}"` : '') +
+          (accept && type === 'prompt' && !typed ? ' senza testo (per scriverlo: {"dialog":"accept","text":"...","confirm":true} poi ripeti l\'azione)' : '') +
+          (!accept ? ` (per accettarla: passo {"dialog":"accept"${type === 'prompt' ? ',"text":"..."' : ''},"confirm":true} poi ripeti l'azione)` : '')
       );
     });
     p.on('download', (dl) => {
@@ -816,18 +829,153 @@ export class Session {
     return false;
   }
 
+  /** Iframe figli grandi e visibili (pannello del risultato di un editor, modulo incorporato), non annunci/consenso/verifiche. */
+  async bigFrames(page) {
+    const out = [];
+    for (const f of page.mainFrame().childFrames()) {
+      try {
+        const u = f.url();
+        if (/doubleclick|googlesyndication|adservice|amazon-adsystem|criteo|taboola|outbrain|recaptcha|hcaptcha|turnstile|challenges\.cloudflare|consent|cookie|cmp\b|privacy-center|youtube\.com\/embed|player\.vimeo/i.test(u + ' ' + f.name())) continue;
+        const el = await f.frameElement();
+        const b = await el.boundingBox();
+        if (!b || b.width < 250 || b.height < 120) continue;
+        out.push({ f, name: f.name() || hostOf(u) || 'iframe', url: u });
+      } catch {}
+    }
+    return out.slice(0, 3);
+  }
+
   async dismissCookies(page) {
     if (!this.cfg.rejectCookies) return '';
     for (const f of page.frames()) {
       try {
         const r = await evalIn(f, P.dismissCookiesInPage);
+        if (r && r.startsWith('MANAGE:')) {
+          // banner senza rifiuto: aperte le opzioni, si conferma senza consensi
+          await this.settle(page, 1500, 150);
+          const r2 = await evalIn(f, P.dismissCookiesInPage, 'save').catch(() => '');
+          if (!r2) return '';
+          await this.settle(page, 1500, 150);
+          return `${r.slice(7)} → ${r2}, nessun consenso`;
+        }
         if (r) {
           await this.settle(page, 1500, 150);
+          // banner ancora aperto (il clic e' arrivato prima che la CMP fosse pronta): si riprova, con piu' attesa
+          for (let k = 0; k < 2; k++) {
+            if (f.isDetached()) break;
+            const again = await evalIn(f, P.dismissCookiesInPage).catch(() => '');
+            if (!again || again.startsWith('MANAGE:')) break;
+            await this.settle(page, 2500, 300);
+          }
           return r;
         }
       } catch {}
     }
     return '';
+  }
+
+  /**
+   * Elenco a scorrimento infinito caricato fino in fondo (scroll:"all"): si scende in fondo finche' la pagina cresce,
+   * come una persona; quando smette di crescere si prova un pulsante "Load more" / "Mostra altri" in vista.
+   * Si ferma dopo due giri senza crescita, 60 giri o 90 s.
+   */
+  async scrollAll(page) {
+    const t0 = Date.now();
+    const size = () => page.evaluate(() => ({ h: document.documentElement.scrollHeight, n: document.getElementsByTagName('*').length })).catch(() => ({ h: 0, n: 0 }));
+    // conteggio per tag.classe: alla fine si dice quanti elementi ripetuti (schede, citazioni, prodotti) ci sono
+    const classes = (start) =>
+      page
+        .evaluate((st) => {
+          const m = {};
+          const all = {};
+          const els = document.body ? document.body.getElementsByTagName('*') : [];
+          for (let i = 0; i < Math.min(els.length, 40000); i++) {
+            const e = els[i];
+            const c = typeof e.className === 'string' && e.className.trim().split(/\s+/)[0];
+            if (!c) continue;
+            const k = e.tagName.toLowerCase() + '.' + c;
+            m[k] = (m[k] || 0) + 1;
+            if (st) (all[k] || (all[k] = [])).push(e);
+          }
+          if (!st) return m;
+          const inc = Object.keys(m).filter((k) => m[k] - (st[k] || 0) >= 3 && m[k] >= 5);
+          if (!inc.length) return null;
+          // l'unita' ripetuta dell'elenco (scheda, citazione, prodotto) sta con le sue pari sotto lo stesso genitore;
+          // le parti interne (stelle, tag, autore) sono poche per genitore
+          const score = (k) => {
+            const g = new Map();
+            for (const e of all[k]) g.set(e.parentElement, (g.get(e.parentElement) || 0) + 1);
+            return Math.max(...g.values());
+          };
+          const depth = (e) => { let d = 0; for (let a = e; a; a = a.parentElement) d++; return d; };
+          const top = inc.map((k) => [k, score(k)]).sort((a, b) => b[1] - a[1] || depth(all[a[0]][0]) - depth(all[b[0]][0]));
+          return { sel: top[0][0], n: m[top[0][0]] };
+        }, start)
+        .catch(() => null);
+    const cls0 = await classes(null);
+    const start = await size();
+    let last = start;
+    let rounds = 0;
+    let idle = 0;
+    let more = 0;
+    let cap = '';
+    while (true) {
+      if (rounds >= 60) { cap = '60 giri'; break; }
+      if (Date.now() - t0 > 90000) { cap = '90 s'; break; }
+      rounds++;
+      await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)).catch(() => {});
+      await page.mouse.wheel(0, 200).catch(() => {});
+      await this.settle(page, idle ? 3000 : 2000, 120, idle ? 1200 : 500);
+      const now = await size();
+      if (now.h > last.h + 4 || now.n > last.n + 3) {
+        last = now;
+        idle = 0;
+        continue;
+      }
+      // niente di nuovo: un pulsante "carica altri" in fondo alla pagina (solo lettura, come lo scorrimento)
+      const btn = await page
+        .evaluateHandle(() => {
+          const RX = /^(load|show|view|see) more( results| items| products)?$|^(carica|mostra|visualizza|vedi) (altri|altro|di piu)( risultati| prodotti)?$|^altri risultati$|^more results$|^plus de resultats$|^mehr (laden|anzeigen)$|^cargar mas$|^ver mas$/;
+          const fold = (x) => (x || '').replace(/\s+/g, ' ').trim().normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+          // solo "More"/"Altri": deve stare nella parte bassa della pagina (in alto e' il menu "More" del sito)
+          const BARE = /^(more|altri|altro|mehr|plus|mas)( \+)?$|^\+ ?(more|altri)$/;
+          const H = document.documentElement.scrollHeight;
+          for (const b of document.querySelectorAll('button,a,[role=button]')) {
+            const r = b.getBoundingClientRect();
+            if (r.width < 2 || r.height < 2 || b.disabled || b.getAttribute('aria-disabled') === 'true') continue;
+            if (b.tagName === 'A' && b.getAttribute('href') && !/^#|^javascript:/i.test(b.getAttribute('href'))) continue;
+            const t = fold(b.innerText || b.textContent);
+            if (RX.test(t) || (BARE.test(t) && r.top + scrollY > H * 0.4 && !b.closest('nav,header,[role=navigation],[role=menu],[role=menubar]'))) return b;
+          }
+          return null;
+        })
+        .catch(() => null);
+      const el = btn && btn.asElement();
+      if (el && more < 40) {
+        more++;
+        await el.click({ timeout: 3000 }).catch(() => {});
+        await this.settle(page, 3000, 120, 500);
+        const now2 = await size();
+        if (now2.h > last.h + 4 || now2.n > last.n + 3) {
+          last = now2;
+          idle = 0;
+          continue;
+        }
+      }
+      if (++idle >= 2) break;
+    }
+    const k = (h) => (h >= 10000 ? (h / 1000).toFixed(1) + 'k' : String(h));
+    const s = ((Date.now() - t0) / 1000).toFixed(1);
+    const grew = last.h > start.h + 4 || last.n > start.n + 3;
+    const rep = grew && cls0 ? await classes(cls0) : null;
+    return {
+      note:
+        (grew ? `caricato fino in fondo: altezza ${k(start.h)} -> ${k(last.h)} px` : `la pagina non cresce scorrendo (altezza ${k(last.h)} px)`) +
+        ` in ${rounds} giri, ${s} s` +
+        (more ? `, ${more} clic su "carica altri"` : '') +
+        (rep ? `; ${rep.n} elementi ripetuti "${rep.sel}" (read con selector:"${rep.sel.replace(/^[a-z0-9]+(?=\.)/, '')}")` : '') +
+        (cap ? ` · fermato dopo ${cap}: la pagina cresce ancora, ripeti scroll:"all" per continuare` : ''),
+    };
   }
 
   /** Popup promozionali che coprono la pagina appena aperta: chiusi con il loro pulsante (CB_CLOSE_POPUPS). */
@@ -933,7 +1081,12 @@ export class Session {
     let txt = renderView(snap, { url: page.url(), tabs: this.tabs(), max: this.cfg.maxItems, rows, filter });
     if (filter && rows !== false) txt += await this.filterText(page, snap, filter);
     if (sr) txt = (sr.err || sr.note) + '\n' + txt;
-    const status = !sr && resp ? resp.status() : 0;
+    let status = !sr && resp ? resp.status() : 0;
+    // pagina di controllo che si e' ricaricata da sola con successo (428 -> 200): nessun errore da segnalare
+    if (status >= 400) {
+      const now = await page.evaluate(() => { const n = performance.getEntriesByType('navigation')[0]; return (n && n.responseStatus) || 0; }).catch(() => 0);
+      if (now && now < 400) status = 0;
+    }
     if (status >= 400) txt = this.badStatus(status, page.url(), snap) + '\n' + txt;
     if (ck) txt = `cookie: rifiutati i non necessari (${ck})\n` + txt;
     if (pop) txt = pop + '\n' + txt;
@@ -1050,6 +1203,7 @@ export class Session {
     const n = Math.min(Math.max(1, max), 20);
     const notes = [];
     let rows = [];
+    let offSite = 0;
     try {
       for (const [k, u] of urls.entries()) {
         ({ page } = await this.nav(page, u));
@@ -1069,13 +1223,33 @@ export class Session {
           if (g.stuck) keep = true;
         }
         rows = await page.evaluate(P.searchResultsInPage, { max: n }).catch(() => []);
+        // con "site": solo i risultati di quel sito (un motore che ignora site: restituisce pagine qualsiasi)
+        if (dom && rows.length) {
+          const on = rows.filter((r) => {
+            try {
+              const h = new URL(r.url).hostname.toLowerCase();
+              const d = dom.toLowerCase().replace(/^www\./, '');
+              return h === d || h.endsWith('.' + d);
+            } catch {
+              return false;
+            }
+          });
+          if (!on.length) {
+            offSite += rows.length;
+            rows = [];
+            if (!last) {
+              notes.push(`${host}: nessun risultato su ${dom}, uso il motore successivo`);
+              continue;
+            }
+          } else rows = on;
+        }
         if (rows.length || last) {
           if (k) notes.push(`risultati da ${host}`);
           break;
         }
         notes.push(`${host}: nessun risultato leggibile, uso il motore successivo`);
       }
-      if (!rows.length) keep = true;
+      if (!rows.length && !offSite) keep = true;
     } finally {
       if (keep && !page.isClosed()) {
         // niente risultati leggibili o verifica da completare: la pagina diventa quella attiva, da guardare con browse_view
@@ -1089,6 +1263,7 @@ export class Session {
     this.stats.observations++;
     const short = (s) => s.replace(/^https:\/\//, '');
     const head = (notes.length ? notes.join('; ') + '\n' : '') + `ricerca "${full}": ${rows.length} risultati`;
+    if (!rows.length && offSite) return head + ` su ${dom} (${offSite} risultati di altri siti scartati): usa la ricerca del sito, browse_open {"url":"https://${dom}","search":"${q.replace(/"/g, '')}"}`;
     if (!rows.length) return head + ' (pagina aperta: browse_view per vederla)';
     return head + '\n' + rows.map((r, i) => `${i + 1}. ${r.title} | ${short(r.url)}${r.snip ? ' | ' + r.snip : ''}`).join('\n');
   }
@@ -1151,6 +1326,49 @@ export class Session {
     const ev = this.events.splice(0);
     if (ev.length) txt = ev.join('\n') + '\n' + txt;
     return g.note ? g.note + '\n' + txt : txt;
+  }
+
+  /** select su un menu disegnato: apre il menu, sceglie l'opzione (testo uguale, numero, mese, poi "contiene") e la clicca.
+   * Se il menu ha una casella di ricerca e l'opzione non si vede, scrive il testo e riprova. */
+  async comboSelect(page, el, x) {
+    const visibleOpts = async () => {
+      // opzioni visibili dentro il widget, altrimenti quelle aperte nella pagina (elenco staccato dal widget)
+      let hs = await el.$$('[role=option]:visible').catch(() => []);
+      if (!hs.length) hs = await page.$$(PICK_SEL).catch(() => []);
+      hs = hs.slice(0, 400);
+      const texts = await Promise.all(hs.map((h) => h.innerText().then((t) => t.replace(/\s+/g, ' ').trim(), () => '')));
+      return { hs, texts };
+    };
+    const editable = await el.evaluate((e) => /^(INPUT|TEXTAREA)$/.test(e.tagName) || e.isContentEditable).catch(() => false);
+    let o = await visibleOpts();
+    if (!o.texts.length) {
+      await el.click({ timeout: 4000 });
+      for (let k = 0; k < 10 && !o.texts.length; k++) {
+        await page.waitForTimeout(150);
+        o = await visibleOpts();
+      }
+    }
+    let i = matchOptionText(o.texts, x);
+    if (i < 0) {
+      // menu con ricerca (Choices.js con casella, react-select): si scrive il testo
+      const typing = editable || (await page.evaluate(() => { const a = document.activeElement; return !!a && /^(INPUT|TEXTAREA)$/.test(a.tagName); }).catch(() => false));
+      if (typing) {
+        await page.keyboard.type(x, { delay: 12 });
+        for (let k = 0; k < 12 && i < 0; k++) {
+          await page.waitForTimeout(200);
+          o = await visibleOpts();
+          i = matchOptionText(o.texts, x);
+        }
+      }
+    }
+    if (i < 0) {
+      await page.keyboard.press('Escape').catch(() => {});
+      const near = nearOptions(o.texts, x);
+      const shown = (near.length ? near : o.texts.filter(Boolean).slice(0, 6)).map((t) => `"${t.slice(0, 30)}"`).join(', ');
+      return { err: o.texts.length ? `opzione non trovata: ${x} (${near.length ? 'simili' : 'nel menu'}: ${shown}${!near.length && o.texts.length > 6 ? ` e altre ${o.texts.length - 6}` : ''})` : `il menu non mostra opzioni dopo il clic` };
+    }
+    await o.hs[i].click({ timeout: 4000 });
+    return {};
   }
 
   /** Il filtro non trova elementi interattivi: le stesse parole nel testo della pagina (celle di tabella, etichette). */
@@ -1300,10 +1518,14 @@ export class Session {
     // confronto senza accenti, asterischi e punteggiatura
     const n = fold(qy.name);
     const row = qy.row ? fold(qy.row) : '';
-    const cands = snap.items.filter((i) => (!qy.role || i.role === qy.role) && (!row || fold(i.ctx).includes(row)));
+    // ruoli scritti alla maniera ARIA/Playwright ("button", "radio", "textbox"): si accettano insieme a quelli di Colibri
+    const want = qy.role ? ROLE_ALIAS[String(qy.role).toLowerCase()] || [String(qy.role)] : null;
+    const cands = snap.items.filter((i) => (!want || want.includes(i.role)) && (!row || fold(i.ctx).includes(row)));
     const isLow = (i) => !!(snap.regions[i.reg] && snap.regions[i.reg].low);
     // priorita': esatto nel contenuto principale, esatto ovunque, parziale nel principale, parziale ovunque
+    // anche il titolo dell'elemento (attributo title), ma il testo visibile viene prima
     const exact = cands.filter((i) => fold(i.name) === n);
+    if (!exact.length) exact.push(...cands.filter((i) => i.tt && fold(i.tt) === n));
     const part = cands.filter((i) => fold(i.name).includes(n));
     let m = [];
     for (const tier of [exact.filter((i) => !isLow(i)), exact, part.filter((i) => !isLow(i)), part]) {
@@ -1324,6 +1546,13 @@ export class Session {
       return { err: `nessun elemento "${qy.name}"${row ? ' nella riga "' + qy.row + '"' : ''}; piu' simili: ${alt}` };
     }
     if (!m.length) return { err: `nessun elemento "${qy.name}"${qy.role ? ' con ruolo ' + qy.role : ''}${row ? ' nella riga "' + qy.row + '"' : ''}` };
+    // scrittura (fill/type) su un nome condiviso da campo e pulsante ("Cerca"): si scrive nel campo
+    if (m.length > 1 && opts.write) {
+      const ed = m.filter((i) => /^(text|area|combo|num|date|edit|pwd)$/.test(i.role));
+      if (ed.length === 1) m = ed;
+    }
+    // stesso link ripetuto (immagine e titolo di un prodotto): stessa destinazione, si usa il primo
+    if (m.length > 1 && m.every((i) => i.role === 'link' && i.href && i.href === m[0].href)) return { it: m[0] };
     if (m.length > 1) return { err: `"${qy.name}" ambiguo (${m.length}): ${m.slice(0, 5).map((i) => lineOf(i, true)).join(' | ')}` };
     return { it: m[0] };
   }
@@ -1380,6 +1609,9 @@ export class Session {
     let page = await this.ensure();
     const notes = [];
     if (resumed) notes.push(`ripresa: ${resumed} ${resumed > 1 ? 'passi salvati' : 'passo salvato'} in coda`);
+    // passi scritti in forma non standard e riscritti da lib/steps.js: si mostra la forma giusta, una volta
+    const fx = steps.map((s, i) => (s && s.fixed ? `${i + 1} ${s.fixed}` : '')).filter(Boolean);
+    if (fx.length) notes.push(`passi riscritti (forma giusta: {"click":"e18"}, {"fill":"e5","text":"..."}): ${fx.slice(0, 3).join(' · ')}${fx.length > 3 ? ` · +${fx.length - 3}` : ''}`);
     let done = 0;
     let warns = 0;
     let t0s = 0;
@@ -1396,9 +1628,15 @@ export class Session {
     let snap = await this.collect();
     if (!this.last || this.last.page !== page) this.remember(snap);
     const touched = new Map();
+    let lastFillId = null;
     const startUrl = page.url();
-    await page.mainFrame().evaluate(() => { window.__cbAdded = []; }).catch(() => {});
+    // segno del documento: se alla fine e' lo stesso, l'URL cambiato e' solo un aggiornamento della pagina (history API,
+    // filtri scritti nell'indirizzo mentre si compila) e non un cambio di pagina: si risponde con il diff, non con la pagina intera
+    const startDoc = await page.mainFrame().evaluate(() => { window.__cbAdded = []; return (window.__cbDoc = window.__cbDoc || Math.random().toString(36).slice(2)); }).catch(() => null);
     const startModal = this.last.modal;
+    // iframe grandi all'inizio: se uno cambia documento durante i passi (modulo inviato dentro l'iframe), il suo testo
+    // nuovo va nel diff (gli osservatori del testo aggiunto vivono solo nel documento principale)
+    const frames0 = new Map((await this.bigFrames(page).catch(() => [])).map((x) => [x.f, x.url]));
     let readText = '';
     this.trail = [];
 
@@ -1420,6 +1658,8 @@ export class Session {
         const nx = steps[i + 1];
         this.nextAct = nx ? ACTIONS.find((a) => nx[a] !== undefined) || '' : '';
         t0s = Date.now();
+        // pick senza campo usa quello scritto subito prima (fill/type), non uno di qualche passo fa
+        if (!['fill', 'type', 'pick', 'wait'].includes(act)) this.lastFill = null;
         const r = await this.step(act, st, snap, page);
         if (r && r.block) {
           stop = `${tag}: BLOCCATO ${r.block}`;
@@ -1430,6 +1670,9 @@ export class Session {
         if (r && r.warn) warns++;
         if (r && r.note && (act === 'read' || act === 'find')) readText += '\n' + r.note;
         if (r && r.id && (act === 'fill' || act === 'check')) touched.set(r.id, act);
+        // la scelta da un elenco cambia il valore scritto prima ("Napoli" -> "NAPOLI - NA"): il campo si mostra nel diff
+        if (act === 'pick' && lastFillId) touched.delete(lastFillId);
+        lastFillId = r && r.id && (act === 'fill' || act === 'type') ? r.id : act === 'wait' ? lastFillId : null;
         if (act === 'select' && this.trail.length && st.option !== undefined) this.trail[this.trail.length - 1] += '=' + [].concat(st.option).join('/');
         if (act === 'pick') this.trail.push(String(st.pick).slice(0, 30));
         done++;
@@ -1487,25 +1730,71 @@ export class Session {
     head.push(...notes, ...this.events.splice(0));
 
     let body = '';
+    // vista "none": niente elenco, ma il testo comparso con un clic o un tasto nella stessa pagina (riquadro del
+    // risultato) e' la risposta all'azione e costa poco: una riga
+    // (se i passi finiscono gia' con una lettura, il testo e' gia' nella risposta)
+    if (view === 'none' && !stop && page.url() === startUrl && steps.some((x) => x && typeof x === 'object' && (x.click !== undefined || x.press !== undefined)) && !steps.some((x) => x && typeof x === 'object' && (x.read !== undefined || x.find !== undefined))) {
+      let fresh = [];
+      try {
+        fresh = await page.mainFrame().evaluate(P.addedTextInPage, 3);
+      } catch {}
+      const known = new Set(after.items.map((i) => i.name));
+      fresh = fresh.filter((t) => t && !known.has(t) && !after.alerts.some((a) => a.includes(t) || t.includes(a)) && !/\bcookies?\b/i.test(t));
+      if (fresh.length) head.push('testo nuovo: ' + fresh.map((t) => t.slice(0, 160)).join(' | ').slice(0, 400));
+    }
     if (view !== 'none') {
-      const navigated = page.url() !== startUrl || !this.last || this.last.page !== page;
+      const sameDoc = !!startDoc && page.url() !== startUrl && (await page.mainFrame().evaluate(() => window.__cbDoc).catch(() => null)) === startDoc;
+      const navigated = (page.url() !== startUrl && !sameDoc) || !this.last || this.last.page !== page;
       const modalChanged = after.modal !== startModal;
       const cover = view === 'diff' ? readCover(readText) : null;
+      // iframe grandi passati a un'altra pagina (invio nel pannello del risultato): il loro testo va nella risposta
+      // con qualsiasi vista, non solo nel diff
+      const frameFresh = [];
+      if (!navigated) {
+        for (const x of await this.bigFrames(page).catch(() => [])) {
+          if (frames0.get(x.f) === x.url) continue;
+          const t = await evalIn(x.f, P.readTextInPage, { offset: 0, maxChars: 400 }, 3000).catch(() => null);
+          const tx = t && !t.err ? String(t.text || '').replace(/\s*\n\s*/g, ' | ').trim() : '';
+          if (tx) frameFresh.push(`iframe ${x.name} (${(x.url || '').replace(/^https?:\/\//, '').slice(0, 60)}): ${tx.slice(0, 300)}`);
+        }
+      }
       if (view === 'diff' && !navigated && !modalChanged) {
         let fresh = [];
         try {
           fresh = await page.mainFrame().evaluate(P.addedTextInPage, 4);
         } catch {}
+        fresh.push(...frameFresh);
+        frameFresh.length = 0;
         const known = new Set([...after.alerts, ...after.items.map((i) => i.name)]);
-        fresh = fresh.filter((t) => !known.has(t) && !after.alerts.some((a) => a.includes(t) || t.includes(a)) && !(cover && cover.has(t)));
+        // testo del banner dei cookie: i suoi pulsanti sono gia' nella riga "! banner cookie aperto", il testo informativo no
+        const ckOpen = after.alerts.some((a) => a.startsWith('banner cookie'));
+        fresh = fresh.filter((t) => !known.has(t) && !after.alerts.some((a) => a.includes(t) || t.includes(a)) && !(cover && cover.has(t)) && !(ckOpen && /\bcookies?\b/i.test(t)));
         body = renderDiff(this.last.prev, after, { url: page.url(), tabs: this.tabs(), touched, fresh, skip: cover && cover.skip }) || '';
       }
       // l'esito e' gia' nella lettura finale: della pagina nuova bastano intestazione e conteggi
-      if (!body && cover) body = (navigated ? 'pagina cambiata\n' : '') + renderView(after, { url: page.url(), tabs: this.tabs(), rows: false });
-      if (!body) body = (navigated ? 'pagina cambiata\n' : '') + renderView(after, { url: page.url(), tabs: this.tabs(), max: this.cfg.maxItems });
+      if (!body && cover) body = (navigated ? 'pagina cambiata\n' : '') + renderView(after, { url: page.url(), tabs: this.tabs(), rows: false, fullUrl: navigated });
+      // fermo senza effetti visibili: l'errore elenca gia' i candidati (o il blocco dice cosa fare), della pagina bastano i conteggi
+      if (!body && stop && !navigated && !modalChanged) body = renderView(after, { url: page.url(), tabs: this.tabs(), rows: !/ambiguo|simili:|BLOCCATO/.test(stop), maxChars: 1500 });
+      if (!body) {
+        body = (navigated ? 'pagina cambiata\n' : '') + renderView(after, { url: page.url(), tabs: this.tabs(), max: this.cfg.maxItems, fullUrl: navigated });
+        // pagina di esito con pochi elementi (dati ricevuti, conferma): il suo testo e' la risposta, si mostra subito
+        if (navigated && after.items.length <= 6) {
+          const t = await evalIn(page.mainFrame(), P.readTextInPage, { offset: 0, maxChars: 400 }, 3000).catch(() => null);
+          const tx = t && !t.err ? String(t.text || '').replace(/^\[solo contenuto[^\]]*\]\s*/, '').replace(/\s*\n\s*/g, ' | ').trim() : '';
+          if (tx) body += `\ntesto: ${tx.slice(0, 400)}`;
+        }
+      }
+      if (frameFresh.length) body += '\n' + frameFresh.map((t) => '» ' + t).join('\n');
     }
     this.remember(after);
     return head.join('\n') + (body ? '\n---\n' + body : '');
+  }
+
+  /** Campi della pagina con i valori attuali (read fields senza query, describe senza target). */
+  async formFields() {
+    const snap = await this.collect();
+    const rows = snap.items.filter((i) => /^(text|area|sel|combo|num|date|edit|chk|sw|rad|file|pwd|range)$/.test(i.role)).map((i) => lineOf(i));
+    return rows.length ? `campi (${rows.length}):\n` + rows.join('\n') : 'nessun campo nella pagina';
   }
 
   needConfirm(it, act, st) {
@@ -1532,6 +1821,25 @@ export class Session {
       if (r.note) noteOut.push(r.note);
       if (this.trail && r.it.name) this.trail.push(r.it.name.slice(0, 30));
       if (!el) throw new Error(`${r.it.id} non piu' presente: ref scaduto`);
+      // stato vero dell'elemento, non quello dell'ultima lettura: un menu che dipende dalla scelta precedente
+      // (marca -> anno -> modello) si attiva qualche istante dopo; si aspetta come farebbe una persona
+      if (['click', 'select', 'fill', 'type', 'check', 'pick'].includes(act) && !st.force) {
+        const live = async () => el.evaluate((e) => !(e.disabled || e.getAttribute('aria-disabled') === 'true' || !!(e.closest && e.closest('fieldset[disabled]')))).catch(() => true);
+        let on = await live();
+        // pulsanti disattivati (invio finche' il modulo non e' valido): errore subito, come prima; si aspetta solo per
+        // menu e campi, che di solito si attivano dopo la scelta precedente
+        if (!on && ['click', 'check'].includes(act) && !/^(combo|sel|text|num|date|area|edit)$/.test(r.it.role)) throw new Error(`${r.it.id} "${r.it.name}" e' disattivato`);
+        if (!on) {
+          const t0 = Date.now();
+          while (!on && Date.now() - t0 < 8000) {
+            await sleep(300);
+            on = await live();
+          }
+          if (!on) throw new Error(`${r.it.id} "${r.it.name}" e' disattivato e non si e' attivato entro 8 s (se dipende da una scelta precedente, la pagina non l'ha accettata: controlla con browse_view)`);
+          noteOut.push(`${r.it.id} attivo dopo ${((Date.now() - t0) / 1000).toFixed(1)} s`);
+        }
+        if (r.it.flags.includes('off')) r = { ...r, it: { ...r.it, flags: r.it.flags.filter((f) => f !== 'off') } };
+      }
       return { it: r.it, el };
     };
     const after = async (ms = 1500, min = 0) => this.settle(page, ms, 120, min);
@@ -1578,8 +1886,22 @@ export class Session {
         else {
           const sig = () => page.evaluate(() => location.href + '|' + document.querySelectorAll('*').length + '|' + (document.body ? document.body.innerText.length : 0)).catch(() => '');
           const before = await sig();
+          // casella o radio nascosta sotto un'etichetta disegnata (dimensione zero o trasparente): si clicca l'etichetta, come una persona
+          let clickEl = el;
+          if (/^(rad|chk|sw)$/.test(it.role)) {
+            const lab = await el
+              .evaluateHandle((x) => {
+                const r = x.getBoundingClientRect();
+                const cs = getComputedStyle(x);
+                if (r.width > 2 && r.height > 2 && cs.visibility !== 'hidden' && cs.opacity !== '0') return null;
+                const ok = (l) => l && l.getBoundingClientRect().width > 0;
+                return (x.labels && [...x.labels].find(ok)) || (ok(x.closest('label')) ? x.closest('label') : null);
+              })
+              .catch(() => null);
+            if (lab && lab.asElement()) clickEl = lab.asElement();
+          }
           try {
-            await el.click({ timeout: 5000 });
+            await clickEl.click({ timeout: 5000 });
           } catch (e) {
             const coverOf = () =>
               el
@@ -1602,9 +1924,22 @@ export class Session {
                   return d ? 'modale "' + lab(d) + '"' : '<' + top.tagName.toLowerCase() + (top.id ? '#' + top.id : '') + '>';
                 })
                 .catch(() => '');
+            // pubblicita' a tutto schermo sopra la pagina (Google "rewarded"/"vignette", "Advertisement"): un link
+            // si apre lo stesso col suo indirizzo, come farebbe chi copia il link; i pulsanti restano bloccati
+            const adOpen = async (cv) => {
+              const ad = /#goog_rewarded|#google_vignette/.test(page.url()) || /advertis|annuncio|pubblicit|anzeige|publicit|\bads?\b|sponsor/i.test(cv || '');
+              if (!ad || it.role !== 'link') return null;
+              const href = await el.evaluate((x) => (x.href && /^https?:/.test(x.href) && !/^javascript:/i.test(x.getAttribute('href') || '') ? x.href : '')).catch(() => '');
+              if (!href) return null;
+              await page.goto(href, { waitUntil: 'domcontentloaded', timeout: 30000 });
+              await after(10000, 300);
+              return { note: [g.note, `${it.id} coperto da una pubblicita' a tutto schermo: aperto il link direttamente`].filter(Boolean).join('; ') };
+            };
             const m = String(e && e.message).match(/(<[^>\n]{1,90}>)[^\n]*intercepts pointer events/);
             if (m) {
               const cv = await coverOf();
+              const viaHref = await adOpen(cv && cv !== 'invisibile' ? cv : m[1]);
+              if (viaHref) return viaHref;
               throw new Error(`${it.id} coperto da ${cv && cv !== 'invisibile' ? cv : m[1]}: chiudilo (Chiudi/×/Esc) oppure ripeti con "force": true`);
             }
             if (!/timeout|exceeded/i.test(String(e && e.message))) throw e;
@@ -1617,6 +1952,8 @@ export class Session {
             }
             const cover = await coverOf();
             if (cover === 'invisibile') throw new Error(`${it.id} "${it.name}" non e' visibile ora (dimensione zero): apri prima la sezione che lo contiene`);
+            const viaHref = cover ? await adOpen(cover) : null;
+            if (viaHref) return viaHref;
             if (cover) throw new Error(`${it.id} coperto da ${cover}: chiudilo (Chiudi/×/Esc) oppure ripeti con "force": true`);
             throw new Error(`${it.id} "${it.name}" non risponde al clic entro 5 s e la pagina non e' cambiata: ripeti con "force": true o usa browse_view`);
           }
@@ -1645,6 +1982,7 @@ export class Session {
         const { it, el } = await target(st[act], { write: true });
         if (it.s === 'x') return { block: `!x ${it.id} "${it.name}": campo riservato (password, carta, OTP, IBAN), lo compila l'utente nella finestra del browser` };
         if (it.role === 'sel') throw new Error(`${it.id} e' un menu: usa "select"`);
+        this.lastFill = { el, page };
         if (/^(chk|rad|sw)$/.test(it.role)) throw new Error(`${it.id} e' una casella: usa "check"`);
         const text = String(st.text ?? '');
         const ev0 = this.events.length;
@@ -1654,6 +1992,8 @@ export class Session {
           try {
             if (it.flags.includes('ro')) throw new Error('readonly');
             await el.fill(text, { timeout: 5000 });
+            // widget che leggono il testo solo dai tasti (calendari bootstrap, maschere): un tasto innocuo fa partire keyup
+            if (it.role === 'text') await el.press('End', { timeout: 2000 }).catch(() => {});
           } catch (e) {
             if (it.role === 'date') throw new Error(`data non accettata: per i campi data nativi usa il formato AAAA-MM-GG (${firstLine(e)})`);
             // editor di codice (CodeMirror, Monaco, Ace: phpMyAdmin, Adminer...): l'input vero e' una textarea di 1px coperta dal
@@ -1751,23 +2091,69 @@ export class Session {
       case 'select': {
         const { it, el } = await target(st.select);
         if (it.s === 'x') return { block: `!x ${it.id} "${it.name}": campo riservato, lo compila l'utente` };
-        if (it.role !== 'sel') throw new Error(`${it.id} non e' un <select>: per menu personalizzati usa "click" e poi "pick"`);
         const opt = st.option ?? st.value ?? st.text;
         if (opt === undefined || opt === '') throw new Error(`manca "option": es. {"select":"${it.name}","option":"testo dell'opzione"}`);
-        const want = (Array.isArray(opt) ? opt : [opt]).map((x) => String(x ?? ''));
-        try {
-          await el.selectOption(want, { timeout: 3000 });
-        } catch {
-          const vals = await el.evaluate((s, w) => {
+        if (it.role === 'combo') {
+          // menu disegnato (Choices.js, listbox personalizzate): si apre con un clic e si clicca l'opzione, come una persona
+          const x = String(Array.isArray(opt) ? opt[0] : opt);
+          const r = await this.comboSelect(page, el, x);
+          if (r.err) throw new Error(`${it.id} "${it.name}": ${r.err}`);
+          await after(1500);
+          return { id: it.id };
+        }
+        if (it.role !== 'sel') throw new Error(`${it.id} non e' un <select>: per menu personalizzati usa "click" e poi "pick"`);
+        let want = (Array.isArray(opt) ? opt : [opt]).map((x) => String(x ?? ''));
+        const isMulti = await el.evaluate((s) => !!s.multiple).catch(() => false);
+        // menu multiplo con un elenco in una sola stringa ("Item 1, Item 2"): se nessuna opzione si chiama cosi', sono piu' opzioni
+        if (isMulti && want.length === 1) {
+          const whole = await el.evaluate((s, x) => {
+            const n = (v) => (v || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            return [...s.options].some((o) => n(o.label || o.text) === n(x) || o.value === x);
+          }, want[0]);
+          const parts = whole ? [] : splitList(want[0]);
+          if (parts.length > 1) want = parts;
+        }
+        if (isMulti) {
+          // clic veri sulle opzioni (il primo senza tasti, gli altri con Ctrl/Cmd), come farebbe una persona: alcune pagine
+          // reagiscono solo al clic sull'opzione e non all'evento change. Se non riesce, si imposta il valore come prima.
+          const idx = await el.evaluate((s, w) => {
             const n = (x) => (x || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            const o = [...s.options];
             return w.map((x) => {
-              const o = [...s.options].find((o) => n(o.label || o.text) === n(x)) || [...s.options].find((o) => n(o.label || o.text).includes(n(x)));
-              return o ? o.value : null;
+              let k = o.findIndex((p) => n(p.label || p.text) === n(x) || p.value === x);
+              if (k < 0) k = o.findIndex((p) => n(p.label || p.text).includes(n(x)));
+              return k;
             });
           }, want);
-          const miss = want.filter((_, k) => vals[k] === null);
-          if (miss.length) throw new Error(`opzione non trovata: ${miss.join(', ')} (browse_read describe ${it.id} per l'elenco)`);
-          await el.selectOption(vals.map((value) => ({ value })), { timeout: 3000 });
+          if (!idx.includes(-1) && idx.length) {
+            const opts = await el.$$('option');
+            let clicked = true;
+            for (let k = 0; k < idx.length && clicked; k++) {
+              await opts[idx[k]].click({ timeout: 2500, modifiers: k ? ['ControlOrMeta'] : [] }).catch(() => (clicked = false));
+            }
+            const got = clicked && (await el.evaluate((s, w) => w.every((i) => s.options[i].selected) && [...s.options].filter((o) => o.selected).length === w.length, idx).catch(() => false));
+            if (got) {
+              await after(1500);
+              return { id: it.id };
+            }
+          }
+        }
+        // opzione cercata nella pagina: testo o valore uguale, poi numero uguale ("1" = "01"), poi nome del mese in un menu
+        // di numeri ("Gennaio" = "01") o il contrario, infine "contiene". Le corrispondenze sicure si scelgono subito
+        // (niente attesa di 3 s per un'opzione che non arrivera'); con "contiene" si prova prima la scelta esatta
+        const m = await el.evaluate(optionMatch, want).catch(() => ({ vals: want.map(() => null), loose: true }));
+        if (!m.vals.includes(null) && !m.loose) await el.selectOption(m.vals.map((value) => ({ value })), { timeout: 3000 });
+        else {
+          try {
+            await el.selectOption(want, { timeout: m.vals.includes(null) ? 3000 : 1500 });
+          } catch {
+            const miss = want.filter((_, k) => m.vals[k] === null);
+            if (miss.length) {
+              const near = miss.flatMap((x) => (m.near && m.near[x]) || []);
+              throw new Error(`opzione non trovata: ${miss.join(', ')}${near.length ? ` (simili: ${near.map((t) => `"${t.slice(0, 40)}"`).join(', ')})` : ` (browse_read describe ${it.id} per l'elenco)`}`);
+            }
+            await el.selectOption(m.vals.map((value) => ({ value })), { timeout: 3000 });
+          }
         }
         await after(1500);
         const now = await el.evaluate((s) => [...s.selectedOptions].map((o) => (o.label || o.text).trim())).catch(() => null);
@@ -1797,9 +2183,11 @@ export class Session {
         return { id: it.id };
       }
       case 'press': {
-        const key = String(st.press);
+        // Ctrl+A/C/V/X/Z scritti dai modelli: su macOS il tasto giusto e' Cmd (Ctrl+A li' sposta solo il cursore)
+        const key = String(st.press).replace(/^(control|ctrl)\+([acvxz])$/i, (_, __, k) => 'ControlOrMeta+' + k.toLowerCase());
         let it = null;
         let el = null;
+        let guard = null;
         if (st.target !== undefined) ({ it, el } = await target(st.target));
         if (key === 'Enter' && this.cfg.confirmSensitive && st.confirm !== true) {
           const submits = el
@@ -1811,24 +2199,85 @@ export class Session {
                 if (f.getAttribute('role') === 'search' || f.querySelector('input[type=search]')) return false;
                 return !/search|cerca|ricerca|query|^q$/i.test([a.name, a.id, a.getAttribute('aria-label'), a.placeholder].join(' '));
               });
-          if (submits) return { block: `!c Enter invia il modulo${it ? ' (' + it.id + ')' : ''}: chiedi conferma all'utente, poi ripeti con "confirm": true` };
+          // Invio in un modulo con invio !c: il tasto serve spesso a un widget (calendario, menu, tag). Si preme con
+          // l'invio del modulo soppresso invece di fermare i passi; per inviare serve il pulsante con confirm:true
+          if (submits) guard = el ? await el.ownerFrame() : page.mainFrame();
         }
         let g = { note: '' };
         if (key === 'Enter') {
           g = await this.humanGate(page, el);
           if (g.stuck) return { block: g.note };
         }
-        if (el) await el.press(key, { timeout: 5000 });
-        else await page.keyboard.press(key);
-        await after(6000, 300);
-        return g.note ? { note: g.note } : undefined;
+        if (guard && !(await guard.evaluate(submitGuard, true).then(() => true).catch(() => false))) {
+          return { block: `!c Enter invia il modulo${it ? ' (' + it.id + ')' : ''}: chiedi conferma all'utente, poi ripeti con "confirm": true` };
+        }
+        const u0 = page.url();
+        try {
+          if (el) await el.press(key, { timeout: 5000 });
+          else await page.keyboard.press(key);
+          await after(6000, 300);
+        } finally {
+          if (guard) {
+            const hits = await guard.evaluate(submitGuard, false).catch(() => -1);
+            if (hits > 0) g.note = [g.note, `Invio premuto, invio del modulo soppresso (!c): per inviare usa il pulsante con "confirm": true`].filter(Boolean).join(' · ');
+            else if (hits < 0 && page.url() !== u0) g.note = [g.note, 'dopo Invio la pagina e\' cambiata'].filter(Boolean).join(' · ');
+          }
+        }
+        const nn = g.note;
+        return nn ? { note: nn } : undefined;
       }
       case 'pick': {
         const text = String(st.pick);
-        const loc = page.locator(PICK_SEL).filter({ hasText: text }).filter({ visible: true });
-        await loc.first().waitFor({ state: 'visible', timeout: 4000 }).catch(() => {
-          throw new Error(`nessun suggerimento visibile con "${text}": prima "type" nel campo, poi "pick"`);
-        });
+        let loc = page.locator(PICK_SEL).filter({ hasText: text }).filter({ visible: true });
+        // suggerimenti noti (ruoli, librerie) oppure, se mancano, una lista qualsiasi sotto il campo attivo con una classe
+        // da suggerimenti (div.suggestions > div): l'elemento scelto viene marcato e cliccato
+        const generic = page.locator('[data-cb-pick]');
+        const look = async (ms) => {
+          const t0 = Date.now();
+          do {
+            if (await loc.first().isVisible().catch(() => false)) return loc;
+            if (await page.evaluate(P.nearSuggestInPage, text).catch(() => false)) return generic;
+            await page.waitForTimeout(200);
+          } while (Date.now() - t0 < ms);
+          return null;
+        };
+        let found = await look(st.target !== undefined ? 400 : 1200);
+        if (!found) {
+          // nessuna lista aperta. Campo: target, quello col focus o quello appena compilato
+          let fel = null;
+          if (st.target !== undefined) fel = (await target(st.target, { write: true })).el;
+          else {
+            const h = await page.evaluateHandle(() => { const a = document.activeElement; return a && (/^(INPUT|TEXTAREA)$/.test(a.tagName) || a.isContentEditable) ? a : null; }).catch(() => null);
+            fel = (h && h.asElement()) || null;
+            if (!fel && this.lastFill && this.lastFill.page === page && (await this.lastFill.el.evaluate((e) => e.isConnected).catch(() => false))) fel = this.lastFill.el;
+          }
+          if (fel) {
+            const nn = (x) => (x || '').replace(/\s+/g, ' ').trim().toLowerCase();
+            const cur = nn(await fel.evaluate((e) => ('value' in e ? e.value : e.innerText || '')).catch(() => ''));
+            await fel.focus().catch(() => {});
+            if (cur && nn(text).startsWith(cur)) {
+              // il campo ha gia' l'inizio del testo (compilato con fill, che non preme tasti): molti autocompletamenti
+              // partono solo dai tasti, quindi si digita un carattere e lo si cancella
+              await fel.press('End', { timeout: 2000 }).catch(() => {});
+              await page.keyboard.type(' ', { delay: 20 });
+              await page.keyboard.press('Backspace');
+            } else {
+              // si scrive la parte che si cerca ("NAPOLI - NA" -> "NAPOLI", "Milano (MI)" -> "Milano"), come farebbe una persona
+              const typed = text.split(/\s+[-–(|,]\s*|,\s*/)[0].trim() || text;
+              await fel.fill('', { timeout: 3000 }).catch(() => {});
+              await page.keyboard.type(typed, { delay: 12 });
+            }
+            found = await look(4000);
+          }
+        }
+        if (!found) throw new Error(`nessun suggerimento visibile con "${text}"${st.target === undefined ? ': indica il campo con "target"' : ''}`);
+        loc = found;
+        if (found === generic) {
+          await generic.first().click({ timeout: 4000 });
+          await page.evaluate(() => { for (const o of document.querySelectorAll('[data-cb-pick]')) o.removeAttribute('data-cb-pick'); }).catch(() => {});
+          await after(2500, 150);
+          return;
+        }
         const norm = (s) => s.replace(/\s+/g, ' ').trim().toLowerCase();
         const texts = (await loc.allInnerTexts().catch(() => [])).slice(0, 30);
         const idx = Math.max(0, texts.findIndex((t) => norm(t) === norm(text)));
@@ -1851,6 +2300,7 @@ export class Session {
           await page.mouse.wheel(dx, dy);
         } else if (s === 'down' || s === 'up') await page.mouse.wheel(0, (s === 'down' ? 1 : -1) * Math.round(this.stats.vh * 0.85));
         else if (s === 'top' || s === 'bottom') await page.evaluate((b) => window.scrollTo(0, b ? document.documentElement.scrollHeight : 0), s === 'bottom');
+        else if (typeof s === 'string' && /^(all|end|load ?all|infinite|everything|until end|fino in fondo|tutto)$/i.test(s.trim())) return this.scrollAll(page);
         else {
           const { el } = await target(s);
           await el.scrollIntoViewIfNeeded({ timeout: 3000 });
@@ -1882,7 +2332,10 @@ export class Session {
             const s = ms >= 1000 && ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`;
             throw new Error(n ? `testo "${t}" presente (${n}) ma non visibile entro ${s}` : `testo "${t}" non apparso entro ${s}`);
           });
+        // la riga vista va nella risposta: un messaggio di esito puo' sparire prima della fine dei passi
+        const seen = await page.getByText(t).filter({ visible: true }).first().innerText({ timeout: 1000 }).then((x) => x.replace(/\s+/g, ' ').trim(), () => '');
         await after(800);
+        if (seen && seen.length <= 160) return { note: `visto "${seen}"` };
         return;
       }
       case 'goto': {
@@ -1978,13 +2431,13 @@ export class Session {
       case 'read': {
         const ref = typeof st.target === 'string' ? st.target : undefined;
         if (st.read === 'describe') {
-          if (!ref) throw new Error('read:"describe" vuole "target": ref dell\'elemento');
+          if (!ref) return { note: await this.formFields() };
           const t = await this.read({ mode: 'describe', ref });
           this.stats.observations--;
           return { note: `${ref}:\n${t}` };
         }
         const mode = ['table', 'cards', 'fields'].includes(st.read) ? st.read : 'text';
-        const t = await this.read({ mode, ref, max: st.max, links: st.links, query: st.query, sort: st.sort, filter: st.filter, maxPrice: st.maxPrice });
+        const t = await this.read({ mode, ref, selector: typeof st.selector === 'string' ? st.selector : undefined, max: st.max, links: st.links, query: st.query, sort: st.sort, filter: st.filter, maxPrice: st.maxPrice });
         this.stats.observations--;
         return { note: `${{ table: 'tabella', cards: 'schede', text: 'testo', fields: 'campi' }[mode]}:\n${t}` };
       }
@@ -1992,9 +2445,11 @@ export class Session {
         if (st.dialog === 'accept') {
           if (this.cfg.confirmSensitive && st.confirm !== true) return { block: "accettare la prossima finestra di conferma richiede \"confirm\": true (chiedi all'utente)" };
           this.dialogAccept = true;
-          return { note: 'la prossima finestra di conferma verra\' accettata' };
+          this.dialogText = typeof st.text === 'string' ? st.text : undefined;
+          return { note: `la prossima finestra di conferma verra' accettata${this.dialogText !== undefined ? ` (prompt: "${this.dialogText.slice(0, 60)}")` : ''}` };
         }
         this.dialogAccept = false;
+        this.dialogText = undefined;
         return;
       }
     }
@@ -2044,6 +2499,8 @@ export class Session {
 
   // ---------- tool: read ----------
   async read(o = {}) {
+    // describe senza ref ma con un selettore: e' una lettura del testo di quegli elementi
+    if (o.mode === 'describe' && !o.ref && o.selector) o = { ...o, mode: 'text' };
     const { mode = 'text', ref, selector, query, offset = 0, max, links, sort, filter, maxPrice, url } = o;
     if (url && mode !== 'pdf') return this.readUrl(o);
     const page = await this.ensure();
@@ -2092,7 +2549,7 @@ export class Session {
       return cardsOut(r, { offset, max: max || 20, sort, filter, maxPrice });
     }
     if (mode === 'fields') {
-      if (!query) throw new Error('serve "query": chiavi separate da virgola (es. "classe energetica, dimensioni, colore, prezzo")');
+      if (!query) return this.formFields();
       await evalIn(frame, P.priceHelperInPage, undefined, 3000).catch(() => {});
       const d = await evalIn(frame, P.specPairsInPage, undefined, 10000);
       const u = page.url();
@@ -2109,10 +2566,15 @@ export class Session {
         } catch {}
         if (hits.length >= (max || 20)) break;
       }
-      return hits.length ? hits.slice(0, max || 20).join('\n') : `nessuna riga contiene "${query}"`;
+      if (hits.length) return hits.slice(0, max || 20).join('\n');
+      // frase intera assente: righe con le singole parole (cornice principale)
+      const w = await evalIn(page.mainFrame(), P.findTextInPage, { query, max: max || 20, words: true }, 4000).catch(() => null);
+      if (w && w.words && w.hits.length) return `nessuna riga contiene "${query}"; righe con le singole parole (prima quelle con piu' parole):\n` + w.hits.join('\n');
+      return `nessuna riga contiene "${query}"`;
     }
     if (mode === 'describe') {
-      if (!ref) throw new Error('serve "ref"');
+      // senza ref: i campi del modulo con i valori (come read fields senza query); con un selettore: il testo trovato
+      if (!ref && !selector) return this.formFields();
       const r = await frame.evaluate(P.describeInPage, ref);
       if (r.err) throw new Error(r.err);
       const o = [`${r.tag}${r.type ? '[' + r.type + ']' : ''}`];
@@ -2158,11 +2620,22 @@ export class Session {
       const more = r.total - offset - r.rows.length;
       return `righe ${offset + 1}-${offset + r.rows.length} di ${r.total}\n` + r.rows.join('\n') + (more > 0 ? `\n… altre ${more} (offset:${offset + r.rows.length})` : '');
     }
-    const r = await frame.evaluate(P.readTextInPage, { ref, selector, offset, maxChars: max || 3000 });
+    let r = await frame.evaluate(P.readTextInPage, { ref, selector, offset, maxChars: max || 3000, full: !!max });
     if (r.err) throw new Error(r.err);
+    // resto breve: meglio darlo subito che costringere a un'altra chiamata
+    if (!max && r.total - offset - r.text.length > 0 && r.total - offset - r.text.length <= 1500) r = await frame.evaluate(P.readTextInPage, { ref, selector, offset, maxChars: 4500 });
     const more = r.total - offset - r.text.length;
     const cut = r.cut > 200 && !offset ? `[solo contenuto principale: esclusi ${r.cut} caratteri di menu e link; selector:"body" per tutto]\n` : '';
-    return cut + r.text + (more > 0 ? `\n… altri ${more} caratteri (offset:${offset + r.text.length})` : '');
+    // pagina intera: anche il testo degli iframe grandi (pannello del risultato, modulo incorporato), che prima restava fuori
+    let inner = '';
+    if (!ref && (!selector || /^\s*(body|html|:root)\s*$/i.test(selector)) && !offset && frame === page.mainFrame()) {
+      for (const x of await this.bigFrames(page)) {
+        const t = await evalIn(x.f, P.readTextInPage, { offset: 0, maxChars: 1500 }, 3000).catch(() => null);
+        const tx = t && !t.err ? String(t.text || '').trim() : '';
+        if (tx.length >= 20 && !r.text.includes(tx.slice(0, 80))) inner += `\n[iframe ${x.name}]\n${tx}`;
+      }
+    }
+    return cut + r.text + (more > 0 ? `\n… altri ${more} caratteri (offset:${offset + r.text.length})` : '') + inner;
   }
 
   cacheSet(url, kind, v) {
@@ -2223,12 +2696,15 @@ export class Session {
    * Lettura di un altro URL in una scheda di sfondo (o dalla cache se letto da meno di 10 minuti):
    * la pagina attiva non cambia e piu' letture possono andare insieme.
    */
-  async readUrl({ url, mode = 'text', query, offset = 0, max, sort, filter, maxPrice, fresh }) {
+  async readUrl({ url, mode = 'text', query, offset = 0, max, sort, filter, maxPrice, fresh, selector }) {
     const u = this.checkUrl(String(url), { strip: true });
     if (!['text', 'find', 'fields', 'cards', 'table'].includes(mode)) throw new Error('con "url": mode text, find, fields, cards o table');
     if (mode === 'fields' && !query) throw new Error('serve "query": chiavi separate da virgola');
     if (mode === 'find' && !query) throw new Error('serve "query"');
-    const kind = { fields: 'spec', cards: 'cards', table: 'table' }[mode] || 'text';
+    // selettore CSS: si legge solo cio' che corrisponde (conteggio + una riga per elemento), in cache per selettore
+    const sel = mode === 'text' && typeof selector === 'string' && selector.trim() ? selector.trim() : '';
+    // find cerca in tutta la pagina (anche intestazioni e pulsanti, come find sulla pagina aperta); text resta il contenuto principale
+    const kind = sel ? 'sel:' + (max ? 'full:' : '') + sel : mode === 'find' ? 'body' : { fields: 'spec', cards: 'cards', table: 'table' }[mode] || 'text';
     let c = fresh ? null : this.cacheGet(u, kind);
     const cached = !!c;
     if (!c) {
@@ -2240,7 +2716,20 @@ export class Session {
         const ch = await this.challenge(page);
         if (ch && ch.block)
           throw new Error(ch.hard ? `il sito ${hostOf(u)} ha bloccato il browser: usa un'altra fonte` : `${hostOf(u)} chiede una verifica (${ch.kind}): aprila con browse_open per risolverla`);
-        const st = resp ? resp.status() : 0;
+        let st = resp ? resp.status() : 0;
+        // pagina di controllo che si ricarica da sola (HTTP 428/403/429 che scrive un cookie e ricarica): conta il documento finale
+        if (st >= 400 && st !== 404 && st !== 410) {
+          const t0 = Date.now();
+          while (Date.now() - t0 < 6000) {
+            await new Promise((r) => setTimeout(r, 500));
+            const now = await page.evaluate(() => { const n = performance.getEntriesByType('navigation')[0]; return (n && n.responseStatus) || 0; }).catch(() => 0);
+            if (now && now < 400) {
+              st = now;
+              await this.settle(page, 6000, 200, 200);
+              break;
+            }
+          }
+        }
         if (st >= 400) throw new Error(`HTTP ${st}: pagina inesistente o non accessibile (${u})`);
         const f = page.mainFrame();
         await evalIn(f, P.priceHelperInPage, undefined, 3000).catch(() => {});
@@ -2257,6 +2746,11 @@ export class Session {
         } else if (kind === 'table') {
           c = await evalIn(f, P.readTableInPage, { offset: 0, maxRows: 400 }, 10000);
           if (c.err) throw new Error(c.err);
+        } else if (kind === 'body') {
+          c = { text: await evalIn(f, P.bodyTextInPage, undefined, 10000) };
+        } else if (sel) {
+          c = await evalIn(f, P.readTextInPage, { selector: sel, offset: 0, maxChars: 80000, full: !!max }, 10000);
+          if (c.err) throw new Error(`${c.err} (${sel})`);
         } else c = await evalIn(f, P.readTextInPage, { offset: 0, maxChars: 80000 }, 10000);
         this.cacheSet(u, kind, c);
       } finally {
@@ -2269,22 +2763,75 @@ export class Session {
     if (kind === 'cards') return head + cardsOut(c, { offset, max: max || 20, sort, filter, maxPrice });
     if (kind === 'table') {
       const lim = max || 40;
+      // filter: solo le righe pertinenti, l'intestazione resta (come sulla pagina aperta)
+      const alts = filterAlts(filter);
+      if (alts.length && c.rows.length) {
+        const hits = c.rows.slice(1).filter((l) => matchesFilter(l, alts));
+        if (!hits.length) return head + `nessuna riga della tabella (${c.rows.length}) contiene "${filter}"`;
+        const shown = hits.slice(offset, offset + lim);
+        const more = hits.length - offset - shown.length;
+        return head + `righe con "${filter}": ${shown.length} di ${hits.length} (tabella: ${c.rows.length})\n` + [c.rows[0], ...shown].join('\n') + (more > 0 ? `\n… altre ${more} (offset:${offset + shown.length})` : '');
+      }
       const rows = c.rows.slice(offset, offset + lim);
       const more = c.rows.length - offset - rows.length;
       return head + `righe ${offset + 1}-${offset + rows.length} di ${c.rows.length}\n` + rows.join('\n') + (more > 0 ? `\n… altre ${more} (offset:${offset + rows.length})` : '');
     }
     if (mode === 'find') {
-      const q = fold(query).trim();
+      // "a|b": basta una delle alternative; un'etichetta corta ("• Total") porta con se' il valore della riga dopo
+      const qs = fold(query).split('|').map((x) => x.trim()).filter(Boolean);
       const n = max || 20;
-      const hits = c.text
-        .split('\n')
-        .map((l) => l.trim())
-        .filter((l) => l && fold(l).includes(q))
-        .slice(0, n)
-        .map((l) => (l.length > 200 ? l.slice(0, 199) + '…' : l));
+      const lines = c.text.split('\n').map((l) => l.trim());
+      const hits = [];
+      let lastPre = '';
+      for (let i = 0; i < lines.length && hits.length < n; i++) {
+        const l = lines[i];
+        if (!l || !qs.some((q) => fold(l).includes(q))) continue;
+        let next = '';
+        let nj = -1;
+        // in una tabella la riga dopo si unisce solo se non e' un'altra riga (valore andato a capo nella cella)
+        if (l.length <= 40) for (let j = i + 1; j < lines.length && j <= i + 3 && !next; j++) {
+          if (l.includes('\t') && (lines[j].includes('\t') || (lines[j] && !(lines[j].length <= 30 && /\d/.test(lines[j]))))) break;
+          next = lines[j];
+          nj = j;
+        }
+        next = numberBelow(lines, l, next, nj);
+        let line = next && next.length <= 160 ? l + ' | ' + next : l;
+        // voce puntata di un gruppo ("• Total" sotto "Population (2026)"): si antepone l'intestazione del gruppo
+        if (/^[•·\-–]\s/.test(l)) for (let j = i - 1; j >= 0 && j >= i - 8; j--) {
+          const h = lines[j];
+          if (h && !/^[•·\-–]\s/.test(h) && !/^[\d.,\s%()]+$/.test(h)) {
+            if (h.length <= 60 && !qs.some((q) => fold(h).includes(q))) line = h + ' › ' + line;
+            break;
+          }
+        }
+        const pre = tableCtx(lines, i, fold(l));
+        line = line.replace(/[ \t]+/g, ' ');
+        if (pre && pre !== lastPre) line = pre + ' › ' + line;
+        if (pre) lastPre = pre;
+        hits.push(line.length > 260 ? line.slice(0, 259) + '…' : line);
+      }
+      if (!hits.length) {
+        const w = wordLines(lines, query, n);
+        if (w.length) return head + `nessuna riga contiene "${query}"; righe con le singole parole (prima quelle con piu' parole):\n` + w.join('\n');
+      }
       return head + (hits.length ? hits.join('\n') : `nessuna riga contiene "${query}"`);
     }
-    const lim = max || 3000;
+    // filter sul testo letto da url: solo le righe pertinenti, come sulla pagina aperta (prima veniva ignorato)
+    const alts = mode === 'text' ? filterAlts(filter) : [];
+    if (alts.length) {
+      const hits = c.text.split(/\n+/).map((l) => l.replace(/[ \t]+/g, ' ').trim()).filter((l) => l && matchesFilter(l, alts));
+      if (!hits.length) return head + `nessuna riga del testo contiene "${filter}"`;
+      const cap = max || 3000;
+      const out = [];
+      let n = 0;
+      for (const l of hits) {
+        if (n + l.length > cap) break;
+        out.push(l);
+        n += l.length + 1;
+      }
+      return head + `righe con "${filter}": ${out.length} di ${hits.length}\n` + out.join('\n');
+    }
+    const lim = max || (c.text.length - offset <= 4500 ? 4500 : 3000);
     const t = c.text.slice(offset, offset + lim);
     const more = c.text.length - offset - t.length;
     return head + t + (more > 0 ? `\n… altri ${more} caratteri (offset:${offset + t.length})` : '');
@@ -2390,6 +2937,224 @@ export class Session {
     } catch {}
     this.reset();
   }
+}
+
+/** Nel documento: blocca (true) o sblocca (false) l'invio dei moduli; allo sblocco restituisce quanti invii ha fermato. */
+// riga di tabella trovata con find: l'intestazione della tabella e fino a due righe corte sopra (data, unita', "valori in euro"),
+// cosi' "USD 1.0801" arriva con "4 December 2026" senza un'altra lettura (stessa regola di findTextInPage nella pagina)
+function tableCtx(lines, i, hitLow) {
+  const clean = (x) => (x || '').replace(/\s+/g, ' ').trim();
+  if (!lines[i].includes('\t')) return '';
+  let head = '';
+  let j = i - 1;
+  for (; j >= 0 && j >= i - 400; j--) {
+    if (lines[j].includes('\t')) head = lines[j];
+    else if (clean(lines[j]) && !/^[\d.,\s%()+\-–]+$/.test(clean(lines[j]))) break;
+  }
+  const ctx = [];
+  for (; j >= 0 && ctx.length < 2 && j >= i - 420; j--) {
+    const c = clean(lines[j]);
+    if (!c) continue;
+    if (lines[j].includes('\t') || c.length > 80) break;
+    ctx.unshift(c.length > 60 ? c.slice(0, 59) + '…' : c);
+  }
+  if (head.split('\t').some((x) => /^\s*[-+]?[\d.,]+\s*%?\s*$/.test(x))) head = '';
+  const h = clean(head.replace(/\t+/g, ' | '));
+  const hl = h && !fold(h).includes(hitLow.slice(0, 20)) ? (h.length > 60 ? h.slice(0, 59) + '…' : h) : '';
+  return [ctx.join(' · '), hl].filter(Boolean).join(' › ');
+}
+
+// opzione di un menu disegnato da scegliere tra i testi visibili: stesse regole di optionMatch (testo uguale, numero, mese, contiene)
+const MONTH_NAMES = [
+  'gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre',
+  'january february march april may june july august september october november december',
+  'janvier fevrier mars avril mai juin juillet aout septembre octobre novembre decembre',
+  'januar februar marz april mai juni juli august september oktober november dezember',
+  'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre',
+].map((l) => l.split(' '));
+function monthOf(x) {
+  x = fold(x).replace(/\.$/, '');
+  if (x.length < 3 || !/^[a-z]+$/.test(x)) return 0;
+  const hit = new Set();
+  for (const l of MONTH_NAMES) l.forEach((name, i) => { if (name === x || name.startsWith(x)) hit.add(i + 1); });
+  return hit.size === 1 ? [...hit][0] : 0;
+}
+export function matchOptionText(texts, x) {
+  const f = fold(x);
+  const num = (v) => (/^\s*\d{1,4}\s*$/.test(v || '') ? parseInt(v, 10) : NaN);
+  let i = texts.findIndex((t) => fold(t) === f);
+  if (i < 0 && !isNaN(num(x))) i = texts.findIndex((t) => num(t) === num(x));
+  if (i < 0 && monthOf(x)) {
+    const nums = texts.filter((t) => !isNaN(num(t)));
+    if (nums.length >= 12 && nums.every((t) => num(t) <= 12)) i = texts.findIndex((t) => num(t) === monthOf(x));
+  }
+  if (i < 0 && !isNaN(num(x)) && num(x) >= 1 && num(x) <= 12 && texts.filter((t) => monthOf(t)).length >= 12) i = texts.findIndex((t) => monthOf(t) === num(x));
+  if (i < 0 && f) i = texts.findIndex((t) => fold(t).includes(f));
+  if (i < 0 && f) {
+    const ws = optWords(f);
+    const all = ws.length ? texts.map((t, k) => (ws.every((w) => optWords(fold(t)).includes(w)) ? k : -1)).filter((k) => k >= 0) : [];
+    if (all.length === 1) i = all[0];
+  }
+  return i;
+}
+const optWords = (x) => (x || '').split(/[^a-z0-9]+/).filter(Boolean);
+function nearOptions(texts, x) {
+  const ws = optWords(fold(x));
+  return texts
+    .map((t) => ({ t, n: ws.filter((w) => optWords(fold(t)).includes(w)).length }))
+    .filter((z) => z.n > 0)
+    .sort((a, b) => b.n - a.n)
+    .slice(0, 5)
+    .map((z) => z.t);
+}
+
+// eseguita nella pagina (deve bastare a se stessa): per ogni testo cercato il valore dell'opzione, o null
+function optionMatch(s, want) {
+  const fold = (x) => (x || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/\s+/g, ' ').trim().toLowerCase();
+  const MONTHS = [
+    'gennaio febbraio marzo aprile maggio giugno luglio agosto settembre ottobre novembre dicembre',
+    'january february march april may june july august september october november december',
+    'janvier fevrier mars avril mai juin juillet aout septembre octobre novembre decembre',
+    'januar februar marz april mai juni juli august september oktober november dezember',
+    'enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre',
+  ].map((l) => l.split(' '));
+  const month = (x) => {
+    x = fold(x).replace(/\.$/, '');
+    if (x.length < 3 || !/^[a-z]+$/.test(x)) return 0;
+    const hit = new Set();
+    for (const l of MONTHS) l.forEach((name, i) => { if (name === x || name.startsWith(x)) hit.add(i + 1); });
+    return hit.size === 1 ? [...hit][0] : 0;
+  };
+  const num = (x) => (/^\s*\d{1,4}\s*$/.test(x || '') ? parseInt(x, 10) : NaN);
+  const words = (x) => (x || '').split(/[^a-z0-9]+/).filter(Boolean);
+  const opts = [...s.options].map((o) => ({ v: o.value, t: fold(o.label || o.text), label: (o.label || o.text).replace(/\s+/g, ' ').trim(), n: num(o.label || o.text), nv: num(o.value), m: month(o.label || o.text) }));
+  const nums = opts.filter((o) => !isNaN(o.n));
+  const monthMenu = nums.length >= 12 && nums.every((o) => o.n >= 0 && o.n <= 12);
+  const namedMonths = opts.filter((o) => o.m).length >= 12;
+  let loose = false;
+  const vals = want.map((x) => {
+    const f = fold(x);
+    let o = opts.find((p) => p.t === f || p.v === x);
+    if (!o && !isNaN(num(x))) o = opts.find((p) => p.n === num(x)) || opts.find((p) => p.nv === num(x) && isNaN(p.n));
+    if (!o && monthMenu && month(x)) o = opts.find((p) => p.n === month(x));
+    if (!o && namedMonths && num(x) >= 1 && num(x) <= 12) o = opts.find((p) => p.m === num(x));
+    if (!o && f) {
+      o = opts.find((p) => p.t.includes(f));
+      if (o) loose = true;
+    }
+    // parole: un'opzione sola con tutte le parole cercate ("mile [mi]" -> "mile [mi, mi(Int)]" se e' l'unica)
+    if (!o && f) {
+      const ws = words(f);
+      const all = ws.length ? opts.filter((p) => ws.every((w) => words(p.t).includes(w))) : [];
+      if (all.length === 1) {
+        o = all[0];
+        loose = true;
+      }
+    }
+    // nome uguale tolta la sigla tra parentesi quadre: "mile [mi]" -> "mile [mi, mi(Int)]", non "mile (statute) [mi, mi (US)]"
+    if (!o && f && /\[/.test(f)) {
+      const base = (t) => t.replace(/\s*\[[^\]]*\]\s*/g, ' ').trim();
+      const same = opts.filter((p) => base(p.t) === base(f));
+      if (same.length === 1) {
+        o = same[0];
+        loose = true;
+      }
+    }
+    return o ? o.v : null;
+  });
+  // per l'errore: le opzioni con piu' parole in comune con quella cercata (al massimo 5)
+  const near = {};
+  want.forEach((x, k) => {
+    if (vals[k] !== null) return;
+    const ws = words(fold(x));
+    near[x] = opts
+      .map((p) => ({ p, n: ws.filter((w) => words(p.t).includes(w)).length }))
+      .filter((z) => z.n > 0)
+      .sort((a, b) => b.n - a.n)
+      .slice(0, 5)
+      .map((z) => z.p.label);
+  });
+  return { vals, loose, near };
+}
+
+// etichetta senza numeri seguita da una riga senza numeri ("Downloads" | "Full stats →"): si aggiunge la prima riga
+// con un numero poco sotto ("Total 10.1B"), come fa findTextInPage nella pagina aperta
+function numberBelow(lines, l, next, nj) {
+  if (!next || nj < 0 || l.includes('\t') || /\d/.test(l) || /\d/.test(next)) return next;
+  for (let j = nj + 1; j < lines.length && j <= nj + 2; j++) {
+    const z = (lines[j] || '').replace(/\s+/g, ' ').trim();
+    if (!z) continue;
+    return /\d/.test(z) && z.length <= 60 ? next + ' | ' + z : next;
+  }
+  return next;
+}
+
+// find con piu' parole senza la frase intera: righe con le singole parole, prima quelle con piu' parole (come findTextInPage)
+function wordLines(lines, query, max) {
+  const STOP = /^(di|da|del|della|dei|il|la|le|lo|gli|un|una|ed?|od?|of|the|an?|and|or|in|on|for|to|with|per|con|su|at|by)$/;
+  const words = [...new Set(String(query).split('|').flatMap((q) => fold(q).split(/\s+/)).filter((w) => w.length >= 2 && !STOP.test(w)))];
+  if (words.length < 2) return [];
+  const scored = [];
+  lines.forEach((l, i) => {
+    l = (l || '').replace(/\s+/g, ' ').trim();
+    if (!l || l.length > 300) return;
+    const low = fold(l);
+    const n = words.filter((w) => low.includes(w)).length;
+    if (n) scored.push({ n, i, l });
+  });
+  scored.sort((x, y) => y.n - x.n || x.i - y.i);
+  const best = scored.length ? scored[0].n : 0;
+  const out = [];
+  for (const x of scored.slice(0, Math.min(max || 20, 12))) {
+    if (best >= 2 && x.n < 2 && out.length >= 4) break;
+    // etichetta corta: il valore sta nella riga dopo (come nella ricerca della frase)
+    let next = '';
+    let nj = -1;
+    if (x.l.length <= 40) for (let j = x.i + 1; j < lines.length && j <= x.i + 3 && !next; j++) {
+      next = (lines[j] || '').replace(/\s+/g, ' ').trim();
+      nj = j;
+    }
+    next = numberBelow(lines, x.l, next, nj);
+    const line = next && next.length <= 160 ? x.l + ' | ' + next : x.l;
+    out.push(line.length > 200 ? line.slice(0, 199) + '…' : line);
+  }
+  return out;
+}
+
+function submitGuard(on) {
+  const w = window;
+  if (on) {
+    if (w.__cbGuard) return 0;
+    const g = { hits: 0, orig: HTMLFormElement.prototype.submit, rs: HTMLFormElement.prototype.requestSubmit };
+    const stop = (e) => {
+      e.preventDefault();
+      e.stopImmediatePropagation();
+      g.hits++;
+    };
+    g.submit = stop;
+    g.click = (e) => {
+      const t = e.target && e.target.closest ? e.target.closest('button,input') : null;
+      if (t && t.form && /^(submit|image)$/.test(t.type)) stop(e);
+    };
+    HTMLFormElement.prototype.submit = function () {
+      g.hits++;
+    };
+    HTMLFormElement.prototype.requestSubmit = function () {
+      g.hits++;
+    };
+    w.addEventListener('submit', g.submit, true);
+    w.addEventListener('click', g.click, true);
+    w.__cbGuard = g;
+    return 0;
+  }
+  const g = w.__cbGuard;
+  if (!g) return 0;
+  w.removeEventListener('submit', g.submit, true);
+  w.removeEventListener('click', g.click, true);
+  HTMLFormElement.prototype.submit = g.orig;
+  HTMLFormElement.prototype.requestSubmit = g.rs;
+  delete w.__cbGuard;
+  return g.hits;
 }
 
 function enterSubmits(a) {
