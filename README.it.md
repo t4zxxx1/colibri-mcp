@@ -9,11 +9,6 @@ Stesso compito, misurato: <b>83× meno token</b> degli screenshot · <b>11× men
 Con un modello vero, su 25 compiti in siti reali: <b>dal 68 al 74% più economico</b> di Playwright CLI, con almeno le stesse prove riuscite fuori dai login, che Colibri lascia a te.</p>
 
 <p>
-<b>Ti piace Colibrì? Aiutalo a continuare a volare.</b><br/>
-<a href="https://github.com/sponsors/t4zxxx1"><img alt="Sponsorizza Colibrì su GitHub" src="https://img.shields.io/badge/Sostieni%20Colibr%C3%AC-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white"/></a>
-</p>
-
-<p>
 <a href="https://www.npmjs.com/package/@t4zxxx1/colibri-mcp"><img alt="npm" src="https://img.shields.io/npm/v/@t4zxxx1/colibri-mcp?style=for-the-badge&logo=npm&color=cb3837&labelColor=0d1117"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/t4zxxx1/colibri-mcp?style=for-the-badge&color=22d3ee&labelColor=0d1117"/></a>
 <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/licenza-MIT-a78bfa?style=for-the-badge&labelColor=0d1117"/></a>
@@ -21,6 +16,7 @@ Con un modello vero, su 25 compiti in siti reali: <b>dal 68 al 74% più economic
 <a href="docs/benchmark.md"><img alt="Benchmark" src="https://img.shields.io/badge/benchmark-11_metodi-f59e0b?style=for-the-badge&labelColor=0d1117"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/stargazers"><img alt="Stelle" src="https://img.shields.io/github/stars/t4zxxx1/colibri-mcp?style=for-the-badge&color=f472b6&labelColor=0d1117"/></a>
 <a href="https://glama.ai/mcp/servers/t4zxxx1/colibri-mcp"><img alt="Colibri MCP server on Glama" src="https://glama.ai/mcp/servers/t4zxxx1/colibri-mcp/badges/score.svg" height="28"/></a>
+<a href="https://github.com/sponsors/t4zxxx1"><img alt="Sostieni Colibrì" src="https://img.shields.io/badge/sostieni-%E2%99%A5-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=0d1117"/></a>
 </p>
 
 <p>
@@ -599,6 +595,11 @@ Colibri è gratuito, con licenza MIT, e lo sviluppa una sola persona in Italia. 
 - 💖 **Sostieni lo sviluppo** — una sponsorizzazione una tantum o mensile su [GitHub Sponsors](https://github.com/sponsors/t4zxxx1) lo tiene vivo. Usi Colibri in azienda? [Scrivimi](https://github.com/t4zxxx1/colibri-mcp/issues) per una sponsorizzazione.
 
 <a href="https://github.com/sponsors/t4zxxx1"><img alt="Sponsorizza Colibrì su GitHub" src="https://img.shields.io/badge/Sostieni%20Colibr%C3%AC-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white"/></a>
+
+### Sponsor
+
+Ancora nessuno sponsor. [Diventa il primo](https://github.com/sponsors/t4zxxx1): da 3 $ al mese o con un caffè una tantum, e il tuo nome comparirà qui. ☕
+
 
 <a href="https://star-history.com/#t4zxxx1/colibri-mcp&Date">
   <picture>

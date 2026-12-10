@@ -9,11 +9,6 @@ Same task, measured: <b>83× fewer tokens</b> than screenshots · <b>11× fewer<
 With a real model on 25 real-site tasks: <b>68–74% cheaper</b> than Playwright CLI, with as many runs solved outside logins, which Colibri leaves to you.</p>
 
 <p>
-<b>Enjoying Colibri? Help keep it flying.</b><br/>
-<a href="https://github.com/sponsors/t4zxxx1"><img alt="Sponsor Colibri on GitHub" src="https://img.shields.io/badge/Sponsor%20Colibri-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white"/></a>
-</p>
-
-<p>
 <a href="https://www.npmjs.com/package/@t4zxxx1/colibri-mcp"><img alt="npm" src="https://img.shields.io/npm/v/@t4zxxx1/colibri-mcp?style=for-the-badge&logo=npm&color=cb3837&labelColor=0d1117"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/t4zxxx1/colibri-mcp?style=for-the-badge&color=22d3ee&labelColor=0d1117"/></a>
 <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-a78bfa?style=for-the-badge&labelColor=0d1117"/></a>
@@ -21,6 +16,7 @@ With a real model on 25 real-site tasks: <b>68–74% cheaper</b> than Playwright
 <a href="docs/benchmark.md"><img alt="Benchmark" src="https://img.shields.io/badge/benchmark-11_methods-f59e0b?style=for-the-badge&labelColor=0d1117"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/t4zxxx1/colibri-mcp?style=for-the-badge&color=f472b6&labelColor=0d1117"/></a>
 <a href="https://glama.ai/mcp/servers/t4zxxx1/colibri-mcp"><img alt="Colibri MCP server on Glama" src="https://glama.ai/mcp/servers/t4zxxx1/colibri-mcp/badges/score.svg" height="28"/></a>
+<a href="https://github.com/sponsors/t4zxxx1"><img alt="Sponsor Colibri" src="https://img.shields.io/badge/sponsor-%E2%99%A5-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=0d1117"/></a>
 </p>
 
 <p>
@@ -599,6 +595,11 @@ Colibri is free, MIT-licensed and built by one developer in Italy. If it saves y
 - 💖 **Sponsor the work** — a one-time or monthly sponsorship on [GitHub Sponsors](https://github.com/sponsors/t4zxxx1) keeps it maintained. Using Colibri at your company? [Get in touch](https://github.com/t4zxxx1/colibri-mcp/issues) about sponsoring.
 
 <a href="https://github.com/sponsors/t4zxxx1"><img alt="Sponsor Colibri on GitHub" src="https://img.shields.io/badge/Sponsor%20Colibri-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white"/></a>
+
+### Sponsors
+
+No sponsors yet. [Be the first](https://github.com/sponsors/t4zxxx1): from $3 a month or a one-time coffee, and your name goes here. ☕
+
 
 <a href="https://star-history.com/#t4zxxx1/colibri-mcp&Date">
   <picture>
