@@ -592,7 +592,7 @@ Colibri is free, MIT-licensed and built by one developer in Italy. If it saves y
 
 - ⭐ **Star the repo** — it's the best way to help other people find it.
 - 🗣️ **Tell someone** — a post, a comment, a mention in your team's chat.
-- 💖 **Sponsor the work** — a one-time or monthly sponsorship on [GitHub Sponsors](https://github.com/sponsors/t4zxxx1) keeps it maintained. Using Colibri at your company? [Get in touch](https://github.com/t4zxxx1/colibri-mcp/issues) about sponsoring.
+- 💖 **Sponsor the work** — a one-time or monthly sponsorship on [GitHub Sponsors](https://github.com/sponsors/t4zxxx1), or a coffee on [Ko-fi](https://ko-fi.com/t4zxxx1) (PayPal or card, no account needed), keeps it maintained. Using Colibri at your company? [Get in touch](https://github.com/t4zxxx1/colibri-mcp/issues) about sponsoring.
 
 <a href="https://github.com/sponsors/t4zxxx1"><img alt="Sponsor Colibri on GitHub" src="https://img.shields.io/badge/Sponsor%20Colibri-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white"/></a>
 

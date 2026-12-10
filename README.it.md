@@ -592,7 +592,7 @@ Colibri è gratuito, con licenza MIT, e lo sviluppa una sola persona in Italia. 
 
 - ⭐ **Metti una stella al repo** — è il modo migliore per farlo trovare ad altri.
 - 🗣️ **Parlane** — un post, un commento, una menzione nella chat del tuo team.
-- 💖 **Sostieni lo sviluppo** — una sponsorizzazione una tantum o mensile su [GitHub Sponsors](https://github.com/sponsors/t4zxxx1) lo tiene vivo. Usi Colibri in azienda? [Scrivimi](https://github.com/t4zxxx1/colibri-mcp/issues) per una sponsorizzazione.
+- 💖 **Sostieni lo sviluppo** — una sponsorizzazione una tantum o mensile su [GitHub Sponsors](https://github.com/sponsors/t4zxxx1), o un caffè su [Ko-fi](https://ko-fi.com/t4zxxx1) (PayPal o carta, senza account), lo tiene vivo. Usi Colibri in azienda? [Scrivimi](https://github.com/t4zxxx1/colibri-mcp/issues) per una sponsorizzazione.
 
 <a href="https://github.com/sponsors/t4zxxx1"><img alt="Sponsorizza Colibrì su GitHub" src="https://img.shields.io/badge/Sostieni%20Colibr%C3%AC-GitHub%20Sponsors-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white"/></a>
 
