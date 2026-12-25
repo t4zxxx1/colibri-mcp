@@ -70,7 +70,7 @@ export function capTokens(s, max = SCRIPT_MAX_TOK) {
  * call(name, args) -> Promise<string|object>: l'host esegue la chiamata con i controlli di Colibri.
  * Restituisce { ok, out, calls }.
  */
-export function runScript(code, { call, rows = [], timeoutMs = SCRIPT_MAX_MS, maxCalls = SCRIPT_MAX_CALLS } = {}) {
+export function runScript(code, { call, rows = [], timeoutMs = SCRIPT_MAX_MS, maxCalls = SCRIPT_MAX_CALLS, en = false } = {}) {
   return new Promise((resolve) => {
     let calls = 0;
     let finished = false;
@@ -91,15 +91,16 @@ export function runScript(code, { call, rows = [], timeoutMs = SCRIPT_MAX_MS, ma
       w.terminate().catch(() => {});
       resolve({ ok, out: capTokens(String(out)), calls });
     };
-    const timer = setTimeout(() => end(false, `script oltre ${Math.round(timeoutMs / 1000)} s: interrotto`), timeoutMs);
+    // 0.5.32 (d3): English for the model when the English messages are on
+    const timer = setTimeout(() => end(false, en ? `script over ${Math.round(timeoutMs / 1000)} s: stopped` : `script oltre ${Math.round(timeoutMs / 1000)} s: interrotto`), timeoutMs);
     w.on('message', async (m) => {
       if (finished || !m) return;
       if (m.t === 'done') return end(m.ok, m.out);
       if (m.t !== 'call') return;
       let reply;
       try {
-        if (++calls > maxCalls) throw new Error(`oltre ${maxCalls} chiamate nello script`);
-        if (!SCRIPT_API.includes(m.name)) throw new Error(`colibri.${m.name} non esiste`);
+        if (++calls > maxCalls) throw new Error(en ? `more than ${maxCalls} calls in the script` : `oltre ${maxCalls} chiamate nello script`);
+        if (!SCRIPT_API.includes(m.name)) throw new Error(en ? `colibri.${m.name} does not exist` : `colibri.${m.name} non esiste`);
         const r = await call(m.name, JSON.parse(m.json));
         reply = { id: m.id, ok: true, json: JSON.stringify(r === undefined ? null : r) };
       } catch (e) {
@@ -108,7 +109,7 @@ export function runScript(code, { call, rows = [], timeoutMs = SCRIPT_MAX_MS, ma
       if (!finished) w.postMessage(reply);
     });
     w.on('error', (e) => end(false, String((e && e.message) || e).split('\n')[0]));
-    w.on('exit', () => end(false, 'script terminato senza risultato'));
+    w.on('exit', () => end(false, en ? 'script ended without a result' : 'script terminato senza risultato'));
   });
 }
 

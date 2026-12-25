@@ -110,9 +110,9 @@ ok(has(r.text, 'ambiguo (3)'), 'target ambiguo segnalato con candidati', r.text)
 r = await c.call('browse_do', { steps: [{ click: { name: 'Visualizza', n: 2 } }] });
 ok(has(r.text, 'dettaglio.html?c=PF-2026-115'), 'scelta n-esima: apre PF-2026-115', r.text);
 r = await c.call('browse_read', { mode: 'table' });
-ok(has(r.text, 'righe 1-7 di 7') && has(r.text, 'Ed. 6'), 'lettura tabella edizioni', r.text);
+ok(has(r.text, 'righe 1-6 di 6') && has(r.text, 'Ed. 6'), 'lettura tabella edizioni', r.text);
 r = await c.call('browse_do', { steps: [{ back: true }, { click: { name: 'Visualizza', row: 'PF-2026-123' } }, { read: 'table', max: 3 }, { find: 'Scadenza' }] });
-ok(has(r.text, 'tabella:\nrighe 1-3 di 7') && has(r.text, 'Scadenza rendicontazione'), 'passi read/find nello stesso blocco', r.text);
+ok(has(r.text, 'tabella:\nrighe 1-3 di 6') && has(r.text, 'Scadenza rendicontazione'), 'passi read/find nello stesso blocco', r.text);
 ok(has(r.text, 'ok 4/4') && has(r.text, 'c=PF-2026-123'), 'target per riga: {name, row} dopo un cambio pagina nello stesso blocco', r.text);
 r = await c.call('browse_do', { steps: [{ back: true }] });
 ok(has(r.text, 'elenco.html'), 'indietro', r.text);

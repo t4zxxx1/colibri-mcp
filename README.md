@@ -1,3 +1,12 @@
+> [!WARNING]
+> **0.6.0 beta.** This branch is a preview for testing. The stable version on npm is still 0.5.14. The benchmarks on this page were measured on earlier versions, not on 0.6.0.
+>
+> Known limits:
+> - A row added to a list that already has rows, about half a second or more after the page settles, may be missed without a warning.
+> - On pages that forbid reuse (`no-store`), a value requested with a late POST can be missing when the page is read again by address. The answer says so: omit `url` to read the open tab.
+> - A page stuck in an endless script makes its tab unusable until Colibri is restarted.
+> - More reliable does not mean faster: a typical call can take slightly longer than in 0.5.33, because it waits for late data.
+
 <div align="center" id="top">
 
 <img src="docs/assets/hero.svg" alt="Colibri MCP — the hummingbird browser for AI agents" width="100%"/>
@@ -5,8 +14,8 @@
 <h3>🐦 The hummingbird browser for AI agents — tiny, fast, precise.</h3>
 
 <p><b>Your agent reads web pages as a few hundred tokens of text, not screenshots or 5,000-token accessibility dumps.</b><br/>
-Same task, measured: <b>83× fewer tokens</b> than screenshots · <b>11× fewer</b> than Playwright MCP · <b>2× fewer</b> than Playwright CLI.<br/>
-With a real model on 25 real-site tasks: <b>68–74% cheaper</b> than Playwright CLI, with as many runs solved outside logins, which Colibri leaves to you.</p>
+In the <a href="docs/benchmark.md">0.5.12 benchmark</a>, <b>83× fewer tokens</b> than screenshots · <b>11× fewer</b> than Playwright MCP · <b>2× fewer</b> than Playwright CLI.<br/>
+On <a href="docs/real-model.md">25 real-site tasks</a> with 0.5.14, <b>68–74% cheaper</b> than Playwright CLI, with as many runs solved outside logins, which Colibri leaves to you.</p>
 
 <p>
 <a href="https://www.npmjs.com/package/@t4zxxx1/colibri-mcp"><img alt="npm" src="https://img.shields.io/npm/v/@t4zxxx1/colibri-mcp?style=for-the-badge&logo=npm&color=cb3837&labelColor=0d1117"/></a>
@@ -59,7 +68,7 @@ Browsing agents burn tokens in the most expensive way possible: a **screenshot c
 - 🧠 **Fills forms by itself.** Pass the user's own labels (`"VAT": "…"`, `"start date": "03/11/2026"`); a calibrated local engine maps them to fields — **98.6%** accuracy on 419 cases, no API key
 - 🔌 **Works everywhere.** Claude Code, Claude Desktop, Codex, Copilot (CLI & VS Code), Gemini CLI, Cursor, Cline, Windsurf — any MCP client, no shell needed
 - 🛡️ **Safe by default.** Submit / pay / delete wait for your OK (`!c`); passwords, cards and OTPs are **never** typed by the AI (`!x`)
-- 🏠 **100% local.** Your Chrome, your profile, your logins. Can even attach to the Chrome you already have open. Nothing goes through third-party servers
+- 🏠 **Runs on your machine.** Your Chrome, your profile, your logins. Can even attach to the Chrome you already have open. No Colibri server in between: pages load straight from the sites, and `browse_search` queries a public search engine (DuckDuckGo, Bing as fallback)
 
 <div align="center">
 <img src="docs/assets/terminal.svg" alt="browse_task demo: 21 user labels mapped to 21 fields without reading the page" width="100%"/>
@@ -389,10 +398,119 @@ Tool descriptions are in terse English for the model; page output keeps the page
 | `browse_search` | Web search without CAPTCHAs: one row per result `title \| url \| snippet`, no ads (DuckDuckGo, Bing fallback) |
 | `browse_view` | Rows of the current page, with filters, paging and refs for unlabeled clickable areas |
 | `browse_do` | Up to 40 steps in order, answers with the diff only; if a step fails, is blocked or hits a CAPTCHA, `resume:true` continues the saved remaining steps; optional local `script` for loops, filters and exact sums |
-| `browse_read` | Read without acting: `text`, `table`, `cards` (one row per result, prices split), `fields`, `find`, `pdf` — also on other pages in background tabs |
+| `browse_read` | Read: `text`, `table`, `cards` (one row per result, prices split), `fields`, `find`, `pdf` — also on other pages in background tabs; `js` runs extraction code on a copy of the page; in Colibri's own browser `click` (paging, tabs, "more" buttons) and `scroll` act on the open tab |
 | `browse_task` | Guided task: data by human labels, `submit`, `expect`, typed `extract` — a whole search or form in one call |
 | `browse_screenshot` | Small JPEG (~900 tokens) of the window, an element or a region — only when text is not enough |
 | `browse_stats` | Tokens used this session vs screenshots |
+
+### Get one result from a search
+
+In 0.5.15, `browse_task` can return the cheapest offer among the results loaded on the page. This example starts on the local `orari.html` fixture.
+
+```json
+{
+  "params": {"da":"Wien Hbf", "a":"Salzburg Hbf", "data di andata":"12/11/2026", "ora":"18:00"},
+  "submit": "Cerca",
+  "read": "cards",
+  "sort": "price",
+  "max": 1
+}
+```
+
+Add `url` to open a new page. For `read:"cards"`, `filter` and `maxPrice` narrow the results before sorting. Use `selector` to choose elements. `max` counts characters for text and rows for tables and cards.
+
+In `browse_read` and `browse_do` read steps, `offset` starts at zero and counts characters for plain text or rows for filtered text, tables and cards. Background URL reads distinguish hash routes. Use `fresh:true` to reload and invalidate other cached reads of that URL.
+
+**Reusing a document in 0.5.28**
+
+In launch mode, an immediate URL read may use the page that Colibri has just opened, including the final address of a successful same-origin GET search. This also covers plain find and product cards. URL reads keep their links. Omit the URL for interactive references on the current tab. The new paths recheck the document and do not save its contents in the shared URL cache. A change to the URL, document, input or tab prevents this optimization. Use `fresh:true` for an independent read of a search that navigated to a new address. The existing behavior for filters applied without navigation is unchanged. `browse_stats` reports URL reads from the tab separately from cache hits.
+
+**Forms in 0.5.27**
+
+- For an input linked to a native datalist, `value` is the current text and `suggestions` lists the choices offered by the page. A different label appears alongside its value. Use `{"mode":"describe","ref":"e8","offset":8}` with the actual reference and continuation offset for a longer list. This works without typing, pressing Enter or taking a screenshot.
+- With sensitive confirmations enabled, pressing Enter on a form field suppresses implicit submission when the form cannot be identified as a search. A search-like placeholder alone cannot authorize a submission. After user approval, retry just the intended action with `confirm:true`. A key can still trigger custom site scripts. For inspection, use the read tools and avoid actions on the field.
+
+**Reading and waiting in 0.5.26**
+
+- In `find`, repeat the same query with the returned zero-based `offset` to continue. Use a stable page. A changed document can move matches. The default page contains up to 20 matches or six local links with `links:true`. Offset also works in a `find` step.
+- After an observed action on a supported page, implicit `waitFor` checks boundaries for Latin words and avoids prior navigation links. Use `exact:false` for substring matching, `exact:true` for exact text and `role:"button"` for an enabled button with the given name. Use `wait:"change"` when the next control is unknown.
+- Card titles and visible badges can be displayed separately. Click by reference to avoid confusion between variants. On a single product page, try `{"mode":"fields","query":"title,price,availability"}`. Unscoped text may move product details first. Select `body` for the original page order.
+- A selected table can preserve cell and group boundaries in text. Use `mode:"table"` for structured rows, counts and filters. Eligible small background documents can supply text after a fields read. Use `fresh:true` when you need updated data.
+- `browse_stats` reports internal read calls, URL cache hits and background page loads. HTTP requests include other resources and need separate measurement.
+
+**Reading and action state in 0.5.25**
+
+- In launch mode a short list of enabled controls and status messages may survive a call boundary for 15 seconds after an action. `wait:"change"` consumes that snapshot once. Check the observed label or status before acting. A timed-out `waitFor` still stops the plan. A late colour block may appear in the next view.
+- Use `{"mode":"find","query":"alpha|beta","links":true}` to prioritize up to six visible local destinations. Newlines also separate terms. The paths belong to the source origin. Reading a link does not open it. Site-restricted search filters a larger pool before applying `max`. Verify search excerpts on the source page.
+- Text sections also recognize named anchors before definitions. `{"mode":"table","section":"Results","summary":true}` requires one matching header and one table in its range. Choose an explicit table number when ambiguous. A CSS `:has()` selection with no matches distinguishes an empty page from a detected continuation. Check the next URL against those already visited.
+- Optional `CB_READ_BATCH=1` in launch mode exposes `urls` for one to five visible, distinct links from the active page on the same origin. Example `{"urls":["/item/1","/item/2"],"selector":".breadcrumb","max":600}`. The maximum applies per document, up to 1500 characters. Sequential static HTML only, without external CSS or scripts. Redirects, refusals and challenges stop the group. Query strings and fragments are excluded. Use only for public read-only pages. Check source and missing rows. Use ordinary reads for dynamic content.
+
+**Action feedback and table summaries in 0.5.24**
+
+- When the next label is unknown, try `browse_do` with `{"steps":[{"click":"Start"},{"wait":"change","timeout":8000}]}`. Colibri compares visible enabled controls and short status messages before and after the action. It waits up to 5 seconds by default, capped at 15 seconds. A new message can be unrelated. Check the returned text before continuing. Use `waitFor` for a known target.
+- A click or key press may report up to three new solid background colors in the same page. This only covers simple empty blocks in the main document. Use `browse_read` with `{"mode":"style","selector":"#box0"}` for a specific element.
+- Use `{"mode":"table","selector":"@2","summary":true}` to read the data row count, header, first and last rows of a single unfiltered table. Counts cover rows loaded in the DOM. CSS-scoped summaries omit the page-wide index. Use `@0` to see page-wide numbering. Omit `summary` to read the remaining rows.
+- A lookup with `@*` and no keys offers an index. A filtered URL lookup may cache small numbered tables and the inventory for later reads. Repeating an exact URL after an interaction retains live tab state in launch mode. `CB_READ_LANG=en` also affects tool titles, common views and action messages. Some diagnostics remain Italian.
+
+**Dynamic pages and exact lookups in 0.5.23**
+
+- After `browse_open`, use `browse_read {"mode":"progress"}` for up to 32 visible native or ARIA progress bars. The active document reports labels, percentages and status text. Set `timeout:0` for an immediate snapshot or use up to 15000 ms (default). No bars returns immediately. Check the actual message before assuming the operation succeeded. In launch mode a visible bar observed in the main document keeps matching URL reads on that tab, including fresh reads. Use `browse_open` to navigate anew.
+- In `browse_do`, use `{"waitFor":"Next","role":"button","timeout":5000}` to wait for a visible, enabled control by exact accessible name. Use `exact:true` for exact plain text. Without either option, text can match substrings.
+- `browse_read {"mode":"table","selector":"@*","filter":"north|south","column":1}` looks up whole cell values across visible tables in key order. It retains duplicate matches, table numbers, headers and missing keys. Matching ignores case and collapses whitespace. Column numbers start at 1.
+- `browse_read {"mode":"style","selector":".badge"}` returns computed text and background colors on up to 20 visible elements in the active tab. Transparency, overlays and pictures may require a screenshot. Disabled fields show placeholders where available. Both new read modes also work as read steps.
+- Optional `CB_LIGHT_READ=1` in launch mode skips selected URL suffixes for media, images and fonts on private background tabs. Since 0.5.25 this preserves the browser cache for other assets. Extensions may be misleading and layouts can change. Leave it off for visual tasks. Open the page normally or request a fresh background read for full assets.
+
+**Tab state and pagination in 0.5.22**
+
+In `cards` mode, `offset` moves within the loaded cards. When Colibri recognizes a same-origin next-page link, it shows `next page` and an origin-relative path. With `links:false` it only signals availability. Following a link requires a separate action. A missing hint does not prove that the catalog is complete.
+
+After a search or interaction, omit the URL in `browse_read`: the read sees the tab with its filters and progress. Since 0.5.34, repeating the tab's URL uses the tab only when its page may be reused (a public, anonymous answer, see below) and `fresh` is not set; otherwise, including every `no-store` page and every `fresh:true` read, Colibri loads the document from its address in the background, leaves the tab as it is, and after actions on the tab starts the answer with a note saying the tab's filters and actions are not included. The note comes as a `note` field with records (`fields`) and as a line after the header with `js`. `describe`, `progress` and `style` with the tab's URL describe the tab (with `fresh:true`, `describe` loads the address again like another page; `progress` and `style` ignore `fresh`). Use `browse_open` to reload the website in the tab. A different URL, including a different fragment, still uses a background read. Open a page with `browse_open` before requesting a screenshot.
+
+**Follow-up reads and lists in 0.5.21**
+
+In launch mode, URL reads can reuse main text and full-page `find` content from the same document. Even a failed table or card lookup can leave the text available. For small tables, `selector:"@0"` in table mode can also cache the numbered tables. Use `fresh:true` for a new fetch.
+
+In text mode, `query` can select one visible heading by exact normalized name of at least four characters. Otherwise the default is main text. Use `section` to require a heading or `filter` to match lines.
+
+For an infinite list, try `browse_do` with `{"steps":[{"scroll":"all"}],"view":"none"}`. Scrolling may activate load-more buttons. The count estimates repeated elements in the DOM and includes duplicates. Check virtualized lists separately because older rows may disappear. Stop if the site requests verification or signals a rate limit.
+
+**Long documents and tables in 0.5.20**
+
+```json
+{"section":"@0"}
+{"section":"Configuration","max":1800}
+{"section":"#settings","offset":1800}
+{"mode":"table","selector":"@0"}
+{"mode":"table","selector":"@2","column":3,"filter":"active","max":5}
+```
+
+Use `browse_read` with a heading, ID or `@N` to read up to the next peer or higher heading. Use `section:"@0"` to list visible headings. An ID selector pointing to a heading or its anchor expands to the section. The short definition index is a guide. Follow `offset` for full text. Numbers can change after navigation. Repeat the URL for background reads.
+
+With `js`, `text("css")` reads what the page shows. When a selector matches only hidden text, Colibri checks that page once in its rendered form, because a script or a style sheet may show the text after loading. A text that appears within 3 seconds is read. Text that stays hidden (a closed tab or `<details>`, an old price) is `""`, and a `[hidden: …]` line after the data names the selector without showing the text: open it with `click`, or read it on purpose with `text($("css"))`. `[not verified: …]` means the check failed: the empty value is unknown, not absent. `attr()`, `table()` and `text(element)` read the element they get, hidden or not.
+
+For tables, `column` scopes substring matching to one output column, starting at 1. For example, “active” also matches “inactive”. The index places visible tables first and marks inactive panels with `[hidden]`. Alternating group headers become the first column. Plain text separates cells with vertical bars. Use table mode for TSV.
+
+A sparse scripted page with an empty result container can trigger an initial wait of up to about 11.5 seconds. Headless launch mode can reuse one dedicated background tab for the same origin, blanking it between navigations. Set `CB_REUSE_TAB=0` to disable reuse. `fresh:true` skips the results cache and tab reuse for that request. Chrome still applies its HTTP cache rules. `CB_READ_LANG=en` switches common text, table and find messages to English. Other messages may remain in Italian.
+
+**Changed in 0.5.19**. For tables, `max`, `offset` and totals count data rows. Recognized column headers repeat on every page. Use `{"mode":"table","offset":25,"max":25}` for rows 26 through 50. Adjust scripts that counted the header in their offsets.
+
+On pages with several tables, `{"mode":"table","selector":"@0"}` lists visible tables in document order. Use `"@2"` to select the second one or supply a CSS selector. Automatic selection considers the filter and gives navigation tables lower priority. Repeat `url` on each background read.
+
+For `mode:"cards"`, up to 40 remaining cards appear together. Longer lists default to 20 with a continuation offset. You can always specify `max`. Use `links:false` to get titles, ratings and prices without URLs. Colibri expands abbreviated titles from attributes consistent with the visible text.
+
+Omit `url` to read the current tab. In 0.5.16, simultaneous reads of the same URL and selector can share a load across filters. In `launch` mode, text and table reads can use the page for 30 seconds after `browse_open` if it remains unchanged. Use `fresh:true` to force a new load.
+
+Since 0.5.17 you can request `{"mode":"cards","sort":"price","max":1}` followed by `{"mode":"cards","sort":"-price","max":1}` on the same page. In `launch` mode Colibri can reuse up to 500 cards for two seconds while the document remains unchanged. On the current tab, `fresh:true` reads the DOM again. If prices use several currencies, filter to one currency before sorting or using `maxPrice`.
+
+When text ends with `offset:300/1200`, pass `offset:300` to continue. The second number is the total character count. For lists, `offset` identifies the next row.
+
+Since 0.5.18, in `launch` mode, concurrent `browse_read` calls to the same URL can share a page load across text selectors, tables and `find` queries. Each reader gets an independent result. A request with `fresh:true` starts a new load.
+
+On long lines, `filter` and `find` return context around the first match. For drop-downs, `describe` summarizes regular sequences such as `00:00…23:45 ogni 15 min` (every 15 minutes). When only the first 150 options are shown, it also reports the total.
+
+Background reads can reuse cached text for up to 10 minutes, only when the page's answer was public and anonymous (since 0.5.34): `Cache-Control: no-store`, `private`, `no-cache` or `max-age=0`, a cookie or an authorization header, a shorter `max-age`, or an identity change (login, logout, browser restart) mean a new load, in every read mode. `fresh:true` drops every copy of the address and loads the document past the browser's HTTP cache. By default, the server caches complete text up to 524,288 characters. For larger documents it filters in the browser and caches the requested portion. Cached text, rows and card descriptions have a combined limit of 8,388,608 characters. The response still respects `max`.
+
+For infinite lists, use one `{"scroll":"all"}` step. If the result says “elenco parziale”, continue in the same tab. When the message lists saved steps, `{"steps":[],"resume":true}` retries the scroll and resumes the sequence.
 
 <details>
 <summary><b>Full reference</b> — every option of every tool</summary>
@@ -403,7 +521,7 @@ Tool descriptions are in terse English for the model; page output keeps the page
 | `browse_search` | One row per result `n. title \| url \| snippet`, real links, no ads. DuckDuckGo first, Bing as automatic fallback if a check appears. Runs in a background tab (several in parallel); `site:"idealo.it"` limits to one site |
 | `browse_view` | Rows of the current page, with `filter` (alias `match`), `scope:"all"` and paging. `scope:"areas"` gives refs to clickable areas with no label (icons, canvases, "drag here" zones). Generic links repeated in cards ("Read more", "Details") get the card title as context: `@"Card title": e12 link "Read more"` |
 | `browse_do` | Up to 40 steps in order; returns only the diff. If it stops (error, `!c` action awaiting confirmation, verification to solve), the steps not yet run are saved for 10 minutes: `{"steps":[<fixed or confirmed step>], "resume":true}` runs that step and then the saved ones, so the agent never resends the whole plan. Waits for the DOM and for requests started by each step to go quiet (no manual `wait` on SPA forms). Optional `script`: an async JS body that runs **locally** after the steps in a `node:vm` sandbox and returns only its result — loops (pagination), `.filter()/.map()`, exact sums: `{"steps":[], "script":"const t = await colibri.tables(); return t.slice(1).filter(r => +r[2] > 1000).length"}`. See [Local script sandbox](#local-script-sandbox) |
-| `browse_read` | `text` (main content only: no menus, header, footer, cookie banners or stray JavaScript; `selector:"body"` for everything), `table`, `find`, `describe`, `cards` (one row per result card with button refs: `21:39 \| 23:01 \| 2 h 25 \| direct \| € 9,90 \| [e54]`; `links:true` adds each result's clean URL; prices split into `tot` with shipping, `rif` reference price with an implausible-discount warning and `cond:` conditional discounts; `sort:"price"`, `filter:"nero -ricondizionato"`, `maxPrice`), `fields` (only the keys you ask: `query:"prezzo, classe energetica, dimensioni"`, warns when another site gives a different value for the same model), `pdf` (text of a downloaded or open PDF, paged). `filter` on `text`/`table` keeps only matching lines or rows. With `url` it reads another page in a background tab without leaving the current one (parallel, cached 10 min, `fresh:true` to reload) |
+| `browse_read` | `text` (main content only: no menus, header, footer, cookie banners or stray JavaScript; `selector:"body"` for everything), `table`, `find`, `describe`, `cards` (one row per result card with button refs: `21:39 \| 23:01 \| 2 h 25 \| direct \| € 9,90 \| [e54]`; `links:true` adds each result's clean URL; prices split into `tot` with shipping, `rif` reference price with an implausible-discount warning and `cond:` conditional discounts; `sort:"price"`, `filter:"nero -ricondizionato"`, `maxPrice`), `fields` (only the keys you ask: `query:"prezzo, classe energetica, dimensioni"`, warns when another site gives a different value for the same model), `pdf` (text of a downloaded or open PDF, paged). `filter` on `text`/`table` keeps only matching lines or rows. With `url` it reads another page in a background tab without leaving the current one (parallel, cached up to 10 min only for public, anonymous pages, `fresh:true` to reload) |
 | `browse_task` | Params by human labels (same-name fields in different sections are told apart: `"address registered office"` vs `"address shipping"`, also inside Shadow DOM), `answers`, `submit`, `expect`, typed `extract` (text, number, money, date, url, table). Dates split into day / month / year (+ hour / minutes) fields are filled from one value: `"departure": "12/06/2026 10:30"`. A whole search in 1 call: `{url, params:{from, to, date, time}, submit:"Search", read:"cards"}` → ~176 tokens |
 | `browse_screenshot` | Small JPEG of the window, an element or a region, with refs drawn on it |
 | `browse_stats` | Tokens used this session vs screenshots |
@@ -445,7 +563,7 @@ Tool descriptions are in terse English for the model; page output keeps the page
 
 | Env var | Default | |
 |---|---|---|
-| `CB_ALLOWED_DOMAINS` | all | comma-separated allow-list |
+| `CB_ALLOWED_DOMAINS` | all | comma-separated allow-list. Colibri does not navigate to or fetch pages outside it: every document request is checked before it is sent (redirect hops, frames, tabs opened by a page and PDF reads included); a tab opened by a page outside the list is never used. Not filtered: subresources (images, scripts, xhr). Colibri's own background tabs (URL reads, groups, record batches, searches, the laboratory) and a tab it reopens after a crash carry the check from their first request; if the check cannot be installed on a reopened tab, it stays empty and the answer says so. In your own Chrome (attach/cdp) the check on your tabs is active during Colibri's calls and then applies to all your tabs (their requests go through Colibri, the HTTP cache is off, a new tab you open toward an excluded host is blocked); a tab you already have open outside the list can be read but not acted on; a tab you open during a call or within 1.5 s after it is treated as Colibri's and may be closed by it. While the check is active Playwright turns the browser's HTTP cache off, so pages reload their subresources. A tab opened by a page (popup, `target=_blank`) is reopened by Colibri on the same address in a tab that is checked from its first request; that tab has no `window.opener`, and a form sent to a new tab is not sent. In your own Chrome this applies to popups of the tabs Colibri drives, not to those of your own tabs. Service workers do not run in Colibri's own browser with this list, and the checked tabs bypass them. The check is a safeguard on what Colibri itself loads, not a network firewall: a page's own scripts can still send requests for subresources, and in your own Chrome nothing is checked between calls |
 | `CB_CONFIRM_SENSITIVE` | `true` | keep it on |
 | `CB_HEADLESS` | `false` | invisible browser |
 | `CB_PROFILE_DIR` | `~/.colibri/profile` | logins and cookies live here |
@@ -453,13 +571,13 @@ Tool descriptions are in terse English for the model; page output keeps the page
 | `CB_CHROME_PATH` | auto | only if Chrome/Edge is not found |
 | `CB_ALLOW_SCREENSHOT` | `true` | |
 | `CB_HUMAN_WAIT` | `50` | seconds Colibri waits for you to solve a CAPTCHA / human check (`0` = don't wait) |
-| `CB_TOOLS` | `all` | tool profile: `all`, `lite` (search, open, do, read: ~1,240 tokens per turn instead of ~1,860), `read` (search, open, read: ~640), or a list like `search,open,read` |
+| `CB_TOOLS` | `all` | tool profile: `all`, `lite` (search, open, do, read: ~1,400 tokens per turn instead of ~2,010), `read` (search, open, read: ~660), or a list like `search,open,read` |
 | `CB_STRIP_TRACKING` | `true` | remove `utm_*`, `gclid`, `gbraid`, `fbclid`... from URLs Colibri opens |
 | `CB_CLOSE_POPUPS` | `true` | close promotional popups (newsletter, welcome discount) with their own Close/× button; never login, payment or multi-field windows |
 | `CB_HUMAN_SHOW` | `true` | when headless and a check doesn't clear on its own, reopen Chrome visibly on the same page |
 | `CB_MODE` / `CB_CDP_URL` | `launch` | `attach` = **your everyday Chrome, already open** (logins kept, see FAQ) · `cdp` = **real Chrome mode**: a normal Chrome on `--remote-debugging-port=9222` |
 | `CB_TAB` | `active` (`attach`/`cdp`), `new` (`launch`) | `active` = work in the tab you are looking at · `new` = Colibri's own tab, closed on exit |
-| `CB_USER_DATA_DIR` | auto | in `attach` mode, the Chrome profile folder to look in (default: Chrome, Beta, Canary, Edge, Brave, Chromium) |
+| `CB_USER_DATA_DIR` | auto | in `attach` mode, the Chrome profile folder to look in (default: Chrome, Beta, Canary, Edge, Brave, Chromium); when set, Colibri connects only to the Chrome open on that profile (since 0.5.34) |
 | `CB_AUTO_CHROME` | `true` | in `cdp` mode, start the real Chrome by itself if nothing is listening on the port |
 | `CB_REAL_PROFILE_DIR` | `~/.colibri/real-chrome` | profile used by the real Chrome that Colibri starts |
 | `CB_SEARCH_URL` | DuckDuckGo, then Bing | search page(s) for `browse_search`, `{q}` = query; several separated by spaces are tried in order |
@@ -556,7 +674,7 @@ No. Side effects (`!c`) need your explicit OK, secrets (`!x`) can never be typed
 <details>
 <summary><b>What is code mode and when should I use it?</b></summary>
 
-With `CB_CODE_MODE=1` the model sees a single tool, `browse_code`, and writes a short async script (`await colibri.open({url}); const t = await colibri.tables({filter:"2026"}); return t.length`). Tool definitions drop from about 1,860 to about 380 tokens per turn and loops/filters/sums happen locally, so only the final result enters the chat. It is opt-in: the default 8 tools are unchanged, and `browse_do` accepts the same scripts through `script`.
+With `CB_CODE_MODE=1` the model sees a single tool, `browse_code`, and writes a short async script (`await colibri.open({url}); const t = await colibri.tables({filter:"2026"}); return t.length`). Tool definitions drop from about 2,010 to about 390 tokens per turn and loops/filters/sums happen locally, so only the final result enters the chat. It is opt-in: the default 8 tools are unchanged, and `browse_do` accepts the same scripts through `script`.
 </details>
 
 <div align="right"><a href="#top">↑ back to top</a></div>

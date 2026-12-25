@@ -130,13 +130,14 @@ ok(!/BLOCCATO/.test(r.text) && /Somma: 5 \(f\)/.test(r.text), 'pulsante di calco
 const url5 = base + '/v0514e.html';
 await c.call('browse_open', { url: url5, rows: false });
 r = await c.call('browse_read', { mode: 'text' });
-ok(/released this 2026-12-01/.test(r.text) && /13 Nov \(2026-11-13\)/.test(r.text) && /October 2, 2026/.test(r.text) && !/2026-10-02/.test(r.text), 'date di <time>/<relative-time>: data ISO aggiunta solo se l\'anno non si vede', r.text);
+// 0.5.33: the text of <relative-time> lives in its shadow root and is now read ("5 days ago"), so the ISO date goes in brackets
+ok(/released this 5 days ago \(2026-12-01\)/.test(r.text) && /13 Nov \(2026-11-13\)/.test(r.text) && /October 2, 2026/.test(r.text) && !/2026-10-02/.test(r.text), 'date di <time>/<relative-time>: data ISO aggiunta solo se l\'anno non si vede', r.text);
 r = await c.call('browse_read', { mode: 'text' });
 ok(!/2026-12-01 2026-12-01/.test(r.text) && (r.text.match(/2026-12-01/g) || []).length === 1, 'la pagina resta com\'era dopo la lettura (niente date doppie)', r.text);
 r = await c.call('browse_read', { mode: 'find', query: 'US dollar' });
 ok(/4 December 2026 · All currencies quoted against the euro \(base currency\) › Currency \| Spot › USD US dollar \| 1\.0801/.test(r.text), 'find su riga di tabella: data e intestazione sopra la tabella', r.text);
 r = await c.call('browse_read', { url: url5, mode: 'find', query: 'US dollar|released this' });
-ok(/4 December 2026 .* › USD US dollar \| 1\.0801/.test(r.text) && /released this 2026-12-01/.test(r.text), 'find con url: stessa cosa, anche per le date', r.text);
+ok(/4 December 2026 .* › USD US dollar \| 1\.0801/.test(r.text) && /released this 5 days ago \(2026-12-01\)/.test(r.text), 'find con url: stessa cosa, anche per le date', r.text);
 
 // 13. dal quarto set cieco (codicefiscale.com): mese per nome in un menu di numeri, suggerimenti in div senza ruolo,
 // opzioni dei menu fuori dal testo letto

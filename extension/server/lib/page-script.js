@@ -104,7 +104,17 @@ export function collectInPage(opts) {
           .join(' ');
       }
     }
-    if (!norm(n) && el.labels && el.labels.length) n = [...el.labels].map(txt).join(' ');
+    if (!norm(n) && el.labels && el.labels.length) n = [...el.labels].map(label => {
+      if (tag !== 'select' || !label.contains(el)) return txt(label);
+      // Il testo delle opzioni non fa parte del nome del campo.
+      const words = [];
+      const walk = document.createTreeWalker(label, NodeFilter.SHOW_TEXT, {
+        acceptNode: node => node.parentElement.closest('select,script,style,[hidden],[aria-hidden=true]')
+          ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT
+      });
+      while (walk.nextNode()) words.push(walk.currentNode.textContent);
+      return norm(words.join(' '));
+    }).join(' ');
     // widget che sostituisce un <select> nascosto (Choices.js, select2): etichetta, aria-label o segnaposto del select
     if (!norm(n) && tag !== 'input' && /^(combobox|listbox)$/.test(el.getAttribute('role') || '')) {
       const s = el.querySelector('select');
@@ -143,6 +153,11 @@ export function collectInPage(opts) {
       if (c) n = c;
     }
     if (!norm(n)) n = humanBinding(el.getAttribute('name') || el.getAttribute('id') || '');
+    if (tag === 'a') {
+      const label = window.__cbContent?.fullTitle(el, n) || norm(n);
+      if (label !== norm(n) || el.closest('h1,h2,h3,h4,h5,h6,[role=heading]') ||
+          el.querySelector('h1,h2,h3,h4,h5,h6,[role=heading]')) return cut(label, 240);
+    }
     const full = norm(n).replace(/^[\s*:]+|[\s*:]+$/g, '');
     // nome lungo con numeri nella parte che si perderebbe (CAP, prezzo, anno in fondo a un indirizzo o a un titolo):
     // si tiene l'inizio e la fine ("Castle dell'Ovo, Piazzetta Marinari, … Campania, 80132, Italia")
@@ -894,6 +909,9 @@ export function collectInPage(opts) {
 
     items.push({
       id, role, name, value, checked, flags, s, reg, options, ctx, grp, gx,
+      tableRow: !!ctx && !!el.closest('tr,[role=row]'),
+      suggestions: tag === 'input' && !s && el.hasAttribute('list') ? window.__cbContent?.suggestions?.(el) : undefined,
+      card: role==='link' ? window.__cbContent?.cardLabel?.(el) : undefined,
       up: upOf(el) || undefined,
       sub: (tag === 'button' || tag === 'input') && el.type === 'submit' && el.form ? 1 : undefined,
       // titolo diverso dal testo ("Pandina (2024 – )" con title "Fiat Pandina"): vale per trovarlo col nome, non si mostra
@@ -940,14 +958,23 @@ export function collectInPage(opts) {
       if (alerts.length >= 6) break;
     }
   // avanzamento (caricamenti, code, conversioni): percentuale o testo, senza screenshot
+  let progressCount = 0;
   document.querySelectorAll('progress,[role=progressbar],[role=meter]').forEach((p) => {
     if (!isVisible(p)) return;
     const isP = p.tagName === 'PROGRESS';
-    const now = isP ? (p.hasAttribute('value') ? p.value : NaN) : parseFloat(p.getAttribute('aria-valuenow'));
-    const max = isP ? p.max : parseFloat(p.getAttribute('aria-valuemax') || '100');
+    const raw = p.getAttribute(isP ? 'value' : 'aria-valuenow');
+    const now = raw?.trim() ? Number(raw) : NaN;
+    const min = isP ? 0 : Number(p.getAttribute('aria-valuemin') ?? 0);
+    const max = isP ? p.max : Number(p.getAttribute('aria-valuemax') ?? 100);
+    const ratio = max > min && now >= min && now <= max ? (now-min)/(max-min) : NaN;
+    const nearby = p.previousElementSibling;
     const lab = p.getAttribute('aria-label') || (p.labels && p.labels[0] ? txt(p.labels[0]) : '') || (p.getAttribute('aria-labelledby') ? txt(document.getElementById(p.getAttribute('aria-labelledby'))) : '');
-    const v = p.getAttribute('aria-valuetext') || (isFinite(now) && max > 0 ? Math.round((now / max) * 100) + '%' : 'in corso');
-    addA('avanzamento' + (lab ? ' ' + cut(lab, 40) : '') + ': ' + v);
+    const v = p.getAttribute('aria-valuetext') || (Number.isFinite(ratio) ? (ratio===1 ? 100 : Math.min(99,Math.round(ratio*100))) + '%' : 'in corso');
+    const label = lab || (nearby?.matches('span,label,strong,b,small') && isVisible(nearby) ? txt(nearby) : '');
+    const meter = p.getAttribute('role') === 'meter';
+    if (!meter) progressCount++;
+    const line = (opts?.en?'progress':'avanzamento')+(label ? ' '+cut(label,40) : '')+': '+v;
+    addA(!meter && seenA.has(line) ? line+' (#'+progressCount+')' : line);
   });
   // banner dei cookie ancora aperto: i suoi pulsanti, cosi' si sceglie senza guardare la pagina
   const ckBox = [...document.querySelectorAll('[id*=cookie i],[class*=cookie i],[id*=consent i],[class*=consent i]')].find(
@@ -955,7 +982,7 @@ export function collectInPage(opts) {
   );
   if (ckBox) {
     const bs = items.filter((i) => /^(btn|link|clk)$/.test(i.role) && ckBox.contains(S.byId.get(i.id))).slice(0, 4);
-    if (bs.length) addA('banner cookie aperto: ' + bs.map((b) => `${b.id} "${b.name}"`).join(' · '));
+    if (bs.length) addA((opts?.en?'cookie banner: ':'banner cookie aperto: ') + bs.map((b) => `${b.id} "${b.name}"`).join(' · '));
   }
   alerts.length = Math.min(alerts.length, 6);
 
@@ -965,13 +992,30 @@ export function collectInPage(opts) {
   const login = [...document.querySelectorAll('input[type=password]')].some(isVisible);
   const h1 = document.querySelector('h1');
 
+  // Only surface a few newly inserted, unlabelled colour blocks from this action.
+  // Never transmit field values, arbitrary attributes or full page styles.
+  const swatches = [];
+  if (opts?.visualDoc && window.__cbDoc===opts.visualDoc && !login && !capEls.length && !modalEl) {
+    for (const el of new Set((window.__cbAdded || []).slice(-40))) {
+      if (!(el instanceof HTMLElement) || !el.isConnected || !el.matches('div,span,i') ||
+          el.children.length || el.textContent.trim() || !isVisible(el) ||
+          el.closest('[hidden],[aria-hidden=true],[inert],button,a,form,[contenteditable]')) continue;
+      const rect = el.getBoundingClientRect();
+      if (rect.width<12 || rect.height<12 || rect.width>innerWidth*.8 || rect.height>innerHeight*.8) continue;
+      const css = getComputedStyle(el);
+      if (css.backgroundImage!=='none' || css.backgroundColor==='rgba(0, 0, 0, 0)' || css.opacity==='0') continue;
+      const id = /^[a-zA-Z_][\w-]{0,40}$/.test(el.id) ? '#'+el.id : el.localName;
+      swatches.push(id+' '+css.backgroundColor);
+      if (swatches.length===3) break;
+    }
+  }
   const res = {
-    items, regions, alerts, fresh, ngroups: groups.length, n: S.n,
+    swatches, items, regions, alerts, progressCount, fresh, ngroups: groups.length, n: S.n,
     modal: modalEl ? modalLabel || 'dialog' : '',
     captcha: capEls.length > 0,
     login,
     total: all.length,
-    mut: window.__cbMut || 0,
+    mut: window.__cbMut || 0, revision: window.__cbRevision, originTime: performance.timeOrigin,
     meta: { title: cut(document.title, 80), h1: cut(txt(h1), 80), y: Math.round(scrollY), h: document.documentElement.scrollHeight, vh: innerHeight, vw: innerWidth },
   };
   // JSON e' molto piu' veloce da trasferire del serializzatore di Playwright su liste grandi
@@ -1135,6 +1179,8 @@ export function addedTextInPage(max) {
 }
 
 export function readTextInPage(a) {
+  const opened = a.opened;
+  if (opened && !window.__cbContent?.unchanged?.(opened)) return { changed: true };
   const unmark = (() => {
     // date scritte solo nell'attributo (GitHub <relative-time> con il testo nello shadow DOM, "5 days ago", "Dec 1"):
     // durante la lettura si aggiunge la data ISO accanto all'elemento, poi si toglie (la pagina resta com'era)
@@ -1143,8 +1189,11 @@ export function readTextInPage(a) {
       for (const t of document.querySelectorAll('time[datetime],relative-time[datetime],local-time[datetime],time-ago[datetime]')) {
         const iso = (t.getAttribute('datetime') || '').trim().slice(0, 10);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
-        const vis = (t.innerText || '').trim();
+        const vis = (t.innerText || t.shadowRoot?.textContent || '').trim();
         if (/\b(1[89]|20)\d{2}\b/.test(vis)) continue;
+        // Solo una data da integrare richiede la scheda di sfondo. Il documento
+        // appena aperto resta intatto anche durante la lettura.
+        if (opened) return null;
         const sp = document.createElement('span');
         sp.textContent = vis ? ' (' + iso + ')' : ' ' + iso;
         t.after(sp);
@@ -1156,10 +1205,122 @@ export function readTextInPage(a) {
       for (const sp of tmp) sp.remove();
     };
   })();
+  if (!unmark) return { changed: true };
+  // 0.5.33: text inside open shadow roots is part of the page (innerText does not cross a shadow boundary). Hosts and their
+  // ancestors are found once; their text is composed through the shadow trees and the slots, every other element keeps
+  // innerText. Custom elements that draw content only in a closed shadow root are counted and reported.
+  let shadowInfo = null;
+  const shadow = () => {
+    if (shadowInfo) return shadowInfo;
+    const hosts = [], anc = new Set();
+    let closed = 0;
+    (function scan(root, depth) {
+      let all;
+      try { all = root.querySelectorAll('*'); } catch { return; }
+      for (const e of all) {
+        let sr = null;
+        try { sr = e.shadowRoot; } catch {}
+        if (sr) {
+          hosts.push(e);
+          for (let n = e; n; n = n.parentNode || n.host) if (n.nodeType === 1) anc.add(n);
+          if (depth < 12) scan(sr, depth + 1);
+        } else if (e.localName.includes('-') && closed < 50 && customElements.get(e.localName) && !e.textContent.trim()) {
+          const r = e.getBoundingClientRect();
+          if (r.width > 2 && r.height > 2) closed++;
+        }
+      }
+    })(document, 0);
+    return (shadowInfo = { hosts, anc, closed });
+  };
+  const BLOCKY = /^(block|flex|grid|table|list-item|table-row|flow-root|table-caption)/;
+  const composed = (n) => {
+    if (n.nodeType === 3) return n.data.replace(/\s+/g, ' ');
+    if (n.nodeType === 11) return [...n.childNodes].map(composed).join('');
+    if (n.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(n.tagName)) return '';
+    const st = getComputedStyle(n);
+    if (st.display === 'none' || st.visibility === 'hidden') return '';
+    let inner;
+    if (n.shadowRoot) inner = composed(n.shadowRoot);
+    else if (n.localName === 'slot') {
+      const as = n.assignedNodes({ flatten: true });
+      inner = (as.length ? as : [...n.childNodes]).map(composed).join('');
+    } else if (!shadow().anc.has(n)) inner = n.innerText ?? n.textContent ?? '';
+    else inner = [...n.childNodes].map(composed).join('');
+    if (st.display === 'table-cell') return inner + '\t';
+    // an inline shadow host (custom elements are inline by default) is kept apart from its neighbours
+    return BLOCKY.test(st.display) ? '\n' + inner + '\n' : n.shadowRoot ? ' ' + inner + ' ' : inner;
+  };
+  const deepText = (el) => (shadow().hosts.length && (el.shadowRoot || shadow().anc.has(el)) ? composed(el).replace(/\n[ \t]+/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim() : el.innerText || '');
+  const closedNote = () => (shadow().closed ? '\n[' + shadow().closed + ' element' + (shadow().closed > 1 ? 's draw' : ' draws') + ' content in a closed shadow DOM that page scripts cannot read: browse_screenshot shows it]' : '');
   try {
-    return readTextInner(a);
+    if (a.bodyOnly) return { text: document.body ? deepText(document.body) + closedNote() : '' };
+    if (a.fromFind) {
+      // Only precompute main text for a small rendered document. A failure
+      // in optional extraction must never change the primary search result.
+      const findBody = document.body ? deepText(document.body) + closedNote() : '';
+      if (findBody && findBody.length <= 128 * 1024 && document.getElementsByTagName('*').length <= 5000) {
+        try {
+          const main = readTextInner(a);
+          if (main.complete) return { ...main, findBody };
+        } catch {}
+      }
+      return { findBody };
+    }
+    const result = readTextInner(a);
+    if (a.records && !a.ref && !a.section && !a.selector && !result.err && !a.alts?.length)
+      result.recordHint = window.__cbContent?.recordHint?.();
+    if (a.verifySpec && !window.__cbEdited) {
+      result.specRevision=window.__cbRevision;
+      result.specTime=performance.timeOrigin;
+    }
+    // find includes navigation and ISO dates. Capture that distinct view before
+    // removing date markers, never infer it from trimmed main content.
+    if (a.snapshot && result.complete && document.body) {
+      const body = deepText(document.body) + closedNote();
+      if (body.length <= 256 * 1024) result.findBody = body;
+    }
+    return result;
   } finally {
     unmark();
+  }
+  // Filtra il testo intero nel browser, poi trasferisce solo la finestra richiesta.
+  function windowOf(text, cut = 0, rows) {
+    const start = a.offset;
+    if (a.cache && text.length <= Math.max(a.maxChars, 512 * 1024)) {
+      return { start: 0, text, total: text.length, cut, complete: true, count: rows?.length,
+        tail: rows?.length > 8 ? rows.slice(-3).join('\n') : undefined };
+    }
+    if (a.alts && a.alts.length) {
+      const lines = [];
+      let total = 0;
+      let used = 0;
+      for (const raw of text.split(/\n+/)) {
+        const line = raw.trim();
+        const lower = line.toLowerCase();
+        if (!line || !a.alts.some((v) => lower.includes(v))) continue;
+        if (total++ < start || used >= a.maxChars) continue;
+        // Il ritaglio avviene prima del trasferimento al server.
+        let from = 0;
+        if (line.length > a.maxChars) {
+          let at = Infinity, size = 0;
+          for (const term of a.alts) {
+            const pos = lower.indexOf(term);
+            if (pos >= 0 && pos < at) { at = pos; size = term.length; }
+          }
+          from = Math.max(0, Math.min(line.length - a.maxChars, at - Math.floor(Math.max(0, a.maxChars - size) / 3)));
+        }
+        lines.push(line.slice(from, from + a.maxChars));
+        used += line.length + 1;
+      }
+      return { start, total, lines, capacity: a.maxChars };
+    }
+    const r = { start, total: text.length, text: text.slice(start, start + a.maxChars), cut };
+    if (!start && rows && rows.length > 8) {
+      r.count = rows.length;
+      const tail = rows.slice(-3).join('\n');
+      if (tail.length < a.maxChars / 2) r.tail = tail;
+    }
+    return r;
   }
   function readTextInner(a) {
   // un <select> visibile compare nel testo con tutte le opzioni, una per riga (32 giorni, 128 anni...): la sequenza si
@@ -1200,10 +1361,176 @@ export function readTextInPage(a) {
     (s || '')
       .split('\n')
       .filter((l) => keep || !codey(l))
+      .map(l => {
+        if (keep || !l.includes('\t')) return l;
+        const sep = l.indexOf('\t') === l.lastIndexOf('\t') ? ' | ' : '|';
+        return l.replace(/([^\t])\t+(?=[^\t])/g, '$1'+sep);
+      })
       .join('\n')
       .replace(/[ \t]+/g, ' ')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
+  // The range ends at the next peer/ancestor heading, including when headings
+  // are nested in different containers. Read rendered nodes without moving them.
+  const heading = 'h1,h2,h3,h4,h5,h6,[role=heading]';
+  const compact = s => (s || '').replace(/\s+/g,' ').trim();
+  const key = s => compact(s).normalize('NFKC').toLowerCase().replace(/[\s_–—-]+/g,' ').trim();
+  let outline;
+  const headings = () => outline ||= Array.from(document.querySelectorAll(heading))
+    .filter(h => h.getClientRects().length && !h.closest('[hidden],[inert],[aria-hidden=true]') &&
+      getComputedStyle(h).visibility !== 'hidden')
+    .map(h => ({h, title: compact(h.innerText).replace(/\s*[¶#]$/, '') || compact(h.getAttribute('aria-label')),
+      level: Number(h.getAttribute('aria-level')) || Number(h.tagName[1]) || 2}))
+    .filter(x => x.title).map((x,i) => ({...x, id:'@'+(i+1), name:key(x.title)}));
+  const label = x => x.id+' '+x.title.slice(0,72);
+  function near(q) {
+    const words = new Set(key(q).split(/[^\p{L}\p{N}]+/u).filter(w=>w.length>1));
+    const choices = headings().map(x=>({x,n:x.name.split(' ').filter(w=>words.has(w)).length}))
+      .filter(x=>x.n).sort((a,b)=>b.n-a.n).slice(0,3).map(v=>label(v.x));
+    return headings().length ? ' · section:"@0"'+(choices.length ? ' · '+choices.join(' · ') : '') : '';
+  }
+  function forAnchor(el) {
+    const h = el?.closest(heading) || (el?.matches('a:empty,span:empty') && el.nextElementSibling?.matches(heading)
+      ? el.nextElementSibling : el?.querySelector(heading));
+    return h && headings().find(x=>x.h===h);
+  }
+  function sectionText(item) {
+    const items = headings();
+    const start = items.indexOf(item);
+    // 0.5.31: headings of the entries inside the section (an <h2> per record in a list) do not end it; only a heading
+    // that is a sibling of the section heading, or outside its container, does
+    const parent = item.h.parentElement;
+    const stop = items.slice(start+1).find(x=>x.level<=item.level && !(parent && parent.contains(x.h) && x.h.parentElement!==parent));
+    const range = document.createRange();
+    range.setStartBefore(item.h);
+    if (stop) range.setEndBefore(stop.h);
+    else range.setEnd(document.body,document.body.childNodes.length);
+    const parts = [];
+    // Only descend into partial subtrees. Reading entire paragraphs preserves inline spaces.
+    function visit(node) {
+      if (!range.intersectsNode(node)) return;
+      if (node.nodeType===3) { if (node.data.trim()) parts.push(node.data); return; }
+      if (node.nodeType!==1 || node.matches('script,style,noscript,template,[hidden],[inert]')) return;
+      const style = getComputedStyle(node);
+      if (style.display==='none' || style.visibility==='hidden') return;
+      if ((!node.contains(item.h) && !(stop && node.contains(stop.h))) || node===item.h) {
+        if (node.innerText) parts.push(node.innerText);
+      } else for (const child of node.childNodes) visit(child);
+    }
+    visit(range.commonAncestorContainer);
+    const text = tidy(parts.join('\n'),true);
+    const result = windowOf(text);
+    if ((!a.offset || result.complete) && text.length>1000) {
+      // Short ordered index of definitions for manuals with long explanations.
+      const root=range.commonAncestorContainer;
+      const terms=[];
+      for (const e of root.querySelectorAll('dt,h3,h4,h5,h6')) {
+        if (e===item.h || !range.intersectsNode(e) || !e.getClientRects().length) continue;
+        if (e.matches('dt') && e.parentElement.closest('dd')) continue;
+        // Function signatures share a short name. Arguments stay in the text.
+        const title=compact(e.innerText).replace(/\s*¶$/,'');
+        const t=title.match(/^([\p{L}_$][\p{L}\d_.$:]*)\s*\(/u)?.[1] || title;
+        if (t && t.length<=64) terms.push(t);
+        if (terms.join(' · ').length>440) {terms.pop();terms.push('…');break;}
+      }
+      if (terms.length>=3) result.guide='Entries: '+terms.join(' · ');
+      const group=item.h.closest('section[id],article[id],div[id]');
+      if (group && /^[a-zA-Z_][\w-]{0,60}$/.test(group.id) && document.querySelectorAll('#'+group.id).length===1) {
+        const entries=Array.from(group.querySelectorAll('dt.sig'));
+        if (entries.length>=3 && entries.every(e=>range.intersectsNode(e) && e.getClientRects().length)) {
+          // Keep the existing ordered terms. A shortcut must never replace them.
+          result.guide=entries.length+' entries · selector:"#'+group.id+' dt.sig"'+
+            (result.guide ? '\n'+result.guide : '');
+        }
+      }
+    }
+    return result;
+  }
+  // Some manuals use an empty named anchor before each definition.
+  // Stop at the next peer marker, never at the end of the whole document.
+  function definition(q) {
+    const name=q.replace(/^#/,'');
+    if (!name || /^@\d+$/.test(q)) return;
+    const anchors=Array.from(document.querySelectorAll('a[name],a[id],span[id]'))
+      .filter(el=>(el.id===name || el.getAttribute('name')===name) && !el.closest('[hidden],[inert],[aria-hidden=true]'));
+    if (anchors.length!==1) return;
+    const el=anchors[0];
+    if (el.textContent.trim() || el.closest(heading) || !el.nextElementSibling) return;
+    const first=el.nextElementSibling;
+    if (!first.matches('div,dl,table,pre,p,article,section') || !first.getClientRects().length) return;
+    const parts=[];
+    for (let n=first; n; n=n.nextElementSibling) {
+      if (n.matches(heading+',a[name],a[id]:empty,span[id]:empty,footer,nav,hr')) break;
+      if (n.matches('script,style,template,[hidden],[inert],[aria-hidden=true]') || !n.getClientRects().length) continue;
+      if (n!==first && n.querySelector('a[name],'+heading)) break;
+      if (n.innerText) parts.push(n.innerText);
+    }
+    const text=tidy(parts.join('\n'),true);
+    if (text) return windowOf(text);
+  }
+  if (a.section) {
+    const q=a.section.trim();
+    const items=headings();
+    if (q==='@0') return items.length ? windowOf(items.map(label).join('\n')) : {err:'No visible headings'};
+    let found;
+    if (/^@\d+$/.test(q)) found=items.find(x=>x.id===q);
+    else if (q.startsWith('#')) found=forAnchor(document.getElementById(q.slice(1)) || document.getElementsByName(q.slice(1))[0]);
+    else {
+      const term=key(q);
+      const exact=items.filter(x=>x.name===term);
+      if (!exact.length) {
+        const anchored=definition(q);
+        if (anchored) return anchored;
+      }
+      const matches=exact.length ? exact : items.filter(x=>term && x.name.includes(term));
+      if (matches.length>1) return {err:'Ambiguous heading. Use section:"@N" · '+matches.slice(0,5).map(label).join(' · ')};
+      found=matches[0];
+    }
+    if (found) return sectionText(found);
+    if (q.startsWith('#')) {
+      const anchored=definition(q);
+      if (anchored) return anchored;
+    }
+    const links=window.__cbContent?.linkMatches?.(q,2,true);
+    return {err:'Section not found'+(links?.length ? ' · Link: '+links.join(' | ') : near(q))};
+  }
+  if (a.title) {
+    const term = key(a.title);
+    if (term.length >= 4) {
+      const exact = headings().filter(x => x.name === term);
+      if (exact.length === 1) return { ...sectionText(exact[0]), matchedTitle: true };
+    }
+  }
+  const selectedText = el => {
+    let raw = ('innerText' in el ? el.innerText : el.textContent) || '';
+    const meta = window.__cbContent;
+    if (meta?.suggestion) {
+      if (el.matches('datalist option')) {
+        const item = meta.suggestion(el);
+        return item === null ? '' : JSON.stringify(item);
+      }
+      const list = el.matches('datalist') ? el : el.matches('input[list]') ? el.list : null;
+      if (list) {
+        const rows = Array.from(list.options, meta.suggestion).filter(x => x !== null);
+        return 'suggestions (' + rows.length + '): ' + JSON.stringify(rows);
+      }
+    }
+    if (!meta || el.matches('body,html,pre,code,script,style,textarea,input')) return raw;
+    if (el.matches('a,img,h1,h2,h3,h4,h5,h6,[role=heading]') || !raw.trim())
+      return meta.fullTitle(el, raw) || meta.rating(el) || '';
+    if (raw.length < 4096) {
+      for (const link of el.querySelectorAll('a')) {
+        const part = (link.innerText || '').trim();
+        if (part && /(?:\.{3}|…)$/.test(part)) {
+          const label = meta.fullTitle(link, part);
+          if (label !== part) raw = raw.replace(part, () => label);
+        }
+      }
+      const rating = meta.rating(el);
+      if (rating && !raw.includes(rating)) raw += '\n' + rating;
+    }
+    return raw;
+  };
   if (a.selector && !a.ref) {
     // selettore CSS con piu' corrispondenze: conteggio e una riga per elemento (estrazione precisa senza eseguire codice)
     let els;
@@ -1213,39 +1540,68 @@ export function readTextInPage(a) {
       return { err: 'selettore CSS non valido' };
     }
     const vis = els.filter((e) => (e.getClientRects ? e.getClientRects().length > 0 : true));
-    const list = vis.length ? vis : els;
+    if (a.visibleOnly && (!vis.length || vis.some(e=>e.closest('script,style,template,form,[hidden],[inert],[aria-hidden=true]') ||
+        getComputedStyle(e).visibility!=='visible'))) return {err:'No unambiguous static match'};
+    let list = vis.length ? vis : els;
+    if (list.length && window.__cbContent?.suggestion && list.every(e => e.matches('datalist option'))) {
+      list = list.filter(e => window.__cbContent.suggestion(e) !== null);
+      if (!list.length) return windowOf('suggestions (0): []');
+      if (list.length === 1) return windowOf(selectedText(list[0]));
+    }
+    if (!list.length && /:has\(/i.test(a.selector)) {
+      const next=window.__cbContent?.nextPage?.();
+      return windowOf('0 matches on this page'+(next?' · Next: '+next:' · No next link detected'));
+    }
     if (list.length > 1) {
       // righe lunghe accorciate tenendo inizio e fine (autore, prezzo, data stanno spesso in fondo); max: testo intero
       // ogni blocco interno (testo, autore, prezzo, data) resta, quelli lunghi si accorciano a 60 caratteri
       const short = (x) => {
-        if (a.full || x.length <= 160) return x;
+        if (a.full || a.alts?.length || x.length <= 160) return x;
         const y = x.split(' · ').map((p) => (p.length > 60 ? p.slice(0, 59).trimEnd() + '…' : p)).join(' · ');
         return y.length > 240 ? y.slice(0, 239) + '…' : y;
       };
-      const lines = list.map((e, i) => `${i + 1}. ${short(tidy('innerText' in e ? e.innerText : e.textContent).replace(/\s*\n\s*/g, ' · '))}`);
+      const lines = list.map((e, i) => `${i + 1}. ${short(tidy(selectedText(e)).replace(/\s*\n\s*/g, ' · ') || '[senza testo]')}`);
       const t = `${list.length} elementi${lines.some((l) => l.includes('…')) ? ' (righe lunghe accorciate; "max" per il testo intero)' : ''}\n` + lines.join('\n');
-      // elenco lungo tagliato: si tengono anche le ultime 3 righe ("l'ultimo", "il totale" stanno in fondo)
-      if (!a.offset && t.length > a.maxChars && lines.length > 8) {
-        const tail = lines.slice(-3);
-        const tailLen = tail.join('\n').length + 80;
-        if (tailLen < a.maxChars / 2) {
-          let head = t.slice(0, a.maxChars - tailLen);
-          head = head.slice(0, head.lastIndexOf('\n'));
-          const shown = head.split('\n').length - 1;
-          const from = head.length + 1;
-          const x = head + `\n… righe ${shown + 1}-${lines.length - 3} omesse (offset:${from})\n` + tail.join('\n');
-          return { total: x.length, text: x };
-        }
-      }
-      return { total: t.length, text: t.slice(a.offset, a.offset + a.maxChars) };
+      return windowOf(t, 0, lines);
     }
   }
   if (a.ref || a.selector) {
     const el = a.ref ? reg && reg.byId.get(a.ref) : document.querySelector(a.selector);
-    if (!el) return { err: 'elemento non trovato' };
-    const raw = 'innerText' in el ? el.innerText : el.textContent;
+    if (!el) return { err: (a.en?'No matching element':'elemento non trovato')+(a.selector ? near(a.selector) : '') };
+    if (a.selector?.startsWith('#') && (el.closest(heading) || el.matches('a:empty,span:empty'))) {
+      const item=forAnchor(el);
+      if (item) return sectionText(item);
+    }
+    // A selected, inactive tab can have no innerText. Preserve cell boundaries
+    // only when the table occupies the entire selection, including in hidden tabs.
+    const table = el.matches('table') ? el : el.querySelector('table');
+    if (table && !el.matches('html,body') && !table.querySelector('table') && el.querySelectorAll('table').length<=1 &&
+        (table===el || el.textContent.trim()===table.textContent.trim())) {
+      const rows = [...table.querySelectorAll('tr')];
+      const heads = rows.filter(r=>r.parentElement.tagName==='THEAD');
+      const grouped = heads.length>1 && heads.every(r=>r.cells.length===1 && r.cells[0].colSpan>1);
+      const text = [];
+      if (table.caption) text.push(table.caption.textContent.trim());
+      if (grouped) text.push(rows.every(r=>heads.includes(r)||r.cells.length===2)
+        ? '[first column: group] Group\tAttribute\tValue' : '[first column: group]');
+      let group = '';
+      for (const r of rows) {
+        const cells = [...r.cells].map(c=>{
+          if (c.getClientRects().length) return c.innerText.replace(/\s+/g,' ').trim();
+          const copy = c.cloneNode(true);
+          for (const node of copy.querySelectorAll('script,style,template,noscript')) node.remove();
+          return (copy.textContent || '').replace(/\s+/g,' ').trim();
+        });
+        if (grouped && r.parentElement.tagName==='THEAD') { group=cells[0]; continue; }
+        if (grouped) cells.unshift(group);
+        text.push(cells.join('\t'));
+      }
+      if (rows.length) return windowOf(text.join('\n'));
+    }
+    const raw = selectedText(el);
+    if (!raw.trim()) return windowOf('');
     const t = dropSelectOptions(tidy(raw, /^(PRE|CODE)$/.test(el.tagName) || el.closest('pre,code')), el);
-    return { total: t.length, text: t.slice(a.offset, a.offset + a.maxChars) };
+    return windowOf(t);
   }
   // contenuto principale: senza menu, intestazioni, piè di pagina, banner dei cookie e blocchi fatti quasi solo di link
   const NAV = 'nav,[role=navigation],[role=banner],[role=contentinfo],[role=complementary],[role=search],[role=menu],[role=menubar],header,footer,aside,[id*=cookie i],[class*=cookie i],[id*=consent i],[class*=consent i]';
@@ -1270,12 +1626,16 @@ export function readTextInPage(a) {
   const walk = (e) => {
     const s = getComputedStyle(e);
     if (s.display === 'none' || s.visibility === 'hidden' || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE|SVG)$/i.test(e.tagName)) return;
-    const t = e.innerText || '';
+    // 0.5.33: a shadow host is read through its shadow tree; an ancestor of hosts is split so its parts are read one by one
+    const host = !!(shadow().hosts.length && e.shadowRoot);
+    const above = !host && shadow().anc.has(e);
+    const t = host || above ? deepText(e) : e.innerText || '';
     if (isNav(e) || linky(e, t)) {
       cut += t.length;
       return;
     }
-    const split = e.querySelector(NAV) || (e.children.length > 1 && e.querySelectorAll('a[href]').length >= 8);
+    // an ancestor of shadow hosts is split only when it holds blocks: a paragraph with an inline host (<relative-time>) stays one line
+    const split = !host && ((above && [...e.children].some((c) => BLOCKY.test(getComputedStyle(c).display))) || e.querySelector(NAV) || (e.children.length > 1 && e.querySelectorAll('a[href]').length >= 8));
     if (!split) {
       if (t.trim()) out.push(t);
       return;
@@ -1286,16 +1646,51 @@ export function readTextInPage(a) {
       } else if (c.nodeType === 1) walk(c);
     }
   };
-  const mains = [...document.querySelectorAll('main,[role=main]')].filter((m) => (m.innerText || '').trim().length > 200);
+  const mains = [...document.querySelectorAll('main,[role=main]')].filter((m) => deepText(m).trim().length > 200);
   for (const m of mains.length ? mains.filter((m) => !mains.some((o) => o !== m && o.contains(m))) : [document.body]) walk(m);
   let t = tidy(out.map((x) => x.trim()).join('\n'));
   if (t.length < 80 && cut) {
     // pagina fatta solo di link (indice, elenco): meglio il testo intero che niente
-    t = tidy(document.body.innerText);
+    t = tidy(deepText(document.body));
     cut = 0;
   }
+  t += closedNote();
+  // Move only whole, unambiguous lines. Preserve the rest, including side
+  // navigation and related items. Explicit selectors keep their DOM order.
+  const product = window.__cbContent?.product?.();
+  if (product && product.availability) {
+    const detail = tidy(product.root.innerText);
+    const at = t.indexOf(detail);
+    if (detail && at>=0 && t.lastIndexOf(detail)===at) {
+      const lines = detail.split('\n');
+      const keys = [product.title,product.price,product.availability];
+      const indices = keys.map(k=>lines.indexOf(k));
+      if (indices.every((i,j)=>i>=0 && lines.lastIndexOf(keys[j])===i) && new Set(indices).size===3) {
+        const rest = lines.filter((_,i)=>!indices.includes(i));
+        t = [...keys,...rest,t.slice(0,at).trim(),t.slice(at+detail.length).trim()].join('\n').trim();
+      }
+    }
+  }
   t = dropSelectOptions(t);
-  return { total: t.length, text: t.slice(a.offset, a.offset + a.maxChars), cut };
+  const result=windowOf(t, cut);
+  if ((!a.offset || result.complete) && t.length>1000 && document.querySelector(heading)) {
+    const list=headings();
+    if (list.length>1) {
+      // The requested cap may change on a cache hit. Pick suggestions at format time.
+      result.guide='section:"@0"';
+      const repeated=list.length>10 && list.slice(1,11).every(x=>x.level===list[1].level);
+      if (!repeated) result.suggestions=list.slice(0,16).map(label);
+    }
+    if (result.complete && list.length>1) {
+      result.outline = list.slice(0,600).map(label);
+      result.fullOutline = list.length <= 600;
+    }
+    if (a.alts?.length && !result.complete) {
+      const match=list.find(x=>a.alts.some(q=>key(q).length>=4 && x.name.includes(key(q))));
+      if (match) result.hint='section:"'+match.id+'" '+match.title.slice(0,72);
+    }
+  }
+  return result;
   }
 }
 
@@ -1309,7 +1704,7 @@ export function bodyTextInPage() {
       for (const t of document.querySelectorAll('time[datetime],relative-time[datetime],local-time[datetime],time-ago[datetime]')) {
         const iso = (t.getAttribute('datetime') || '').trim().slice(0, 10);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
-        const vis = (t.innerText || '').trim();
+        const vis = (t.innerText || t.shadowRoot?.textContent || '').trim();
         if (/\b(1[89]|20)\d{2}\b/.test(vis)) continue;
         const sp = document.createElement('span');
         sp.textContent = vis ? ' (' + iso + ')' : ' ' + iso;
@@ -1323,7 +1718,41 @@ export function bodyTextInPage() {
     };
   })();
   try {
-    return document.body ? document.body.innerText : '';
+    if (!document.body) return '';
+    // 0.5.33: open shadow roots are read too (same composition as readTextInPage)
+    const hosts = [], anc = new Set();
+    (function scan(root, depth) {
+      let all;
+      try { all = root.querySelectorAll('*'); } catch { return; }
+      for (const e of all) {
+        let sr = null;
+        try { sr = e.shadowRoot; } catch {}
+        if (!sr) continue;
+        hosts.push(e);
+        for (let n = e; n; n = n.parentNode || n.host) if (n.nodeType === 1) anc.add(n);
+        if (depth < 12) scan(sr, depth + 1);
+      }
+    })(document, 0);
+    if (!hosts.length) return document.body.innerText;
+    const BLOCKY = /^(block|flex|grid|table|list-item|table-row|flow-root|table-caption)/;
+    const composed = (n) => {
+      if (n.nodeType === 3) return n.data.replace(/\s+/g, ' ');
+      if (n.nodeType === 11) return [...n.childNodes].map(composed).join('');
+      if (n.nodeType !== 1 || /^(SCRIPT|STYLE|NOSCRIPT|TEMPLATE)$/.test(n.tagName)) return '';
+      const st = getComputedStyle(n);
+      if (st.display === 'none' || st.visibility === 'hidden') return '';
+      let inner;
+      if (n.shadowRoot) inner = composed(n.shadowRoot);
+      else if (n.localName === 'slot') {
+        const as = n.assignedNodes({ flatten: true });
+        inner = (as.length ? as : [...n.childNodes]).map(composed).join('');
+      } else if (!anc.has(n)) inner = n.innerText ?? n.textContent ?? '';
+      else inner = [...n.childNodes].map(composed).join('');
+      if (st.display === 'table-cell') return inner + '\t';
+      // an inline shadow host (custom elements are inline by default) is kept apart from its neighbours
+      return BLOCKY.test(st.display) ? '\n' + inner + '\n' : n.shadowRoot ? ' ' + inner + ' ' : inner;
+    };
+    return composed(document.body).replace(/\n[ \t]+/g, '\n').replace(/[ \t]+\n/g, '\n').replace(/\n{3,}/g, '\n\n').trim();
   } finally {
     unmark();
   }
@@ -1382,40 +1811,263 @@ export function nearSuggestInPage(text) {
 }
 
 export function readTableInPage(a) {
+  // Controllo e lettura nello stesso turno del browser. Un cambio di documento,
+  // di vista o del contenuto invalida la scorciatoia prima di interrogare il DOM.
+  const opened = a.opened;
+  if (opened && !window.__cbContent?.unchanged?.(opened)) return { changed: true };
   const reg = window.__cb;
-  // senza ref ne' selector: la tabella VISIBILE con piu' righe (non la prima del DOM, che spesso e' un pannello nascosto:
-  // impostazioni di phpMyAdmin, menu a comparsa, template)
-  const shown = (e) => {
-    const s = getComputedStyle(e);
-    if (s.display === 'none' || s.visibility === 'hidden') return false;
-    const r = e.getBoundingClientRect();
-    return r.width >= 1 && r.height >= 1 && !(e.closest && e.closest('[aria-hidden="true"],[inert],template'));
+  const TABLE = 'table,[role=grid],[role=table]';
+  const ROW = 'tr,[role=row]';
+  const CELL = 'th,td,[role=cell],[role=columnheader],[role=rowheader],[role=gridcell]';
+  const norm = s => (s || '').replace(/\s+/g,' ').trim();
+  const shown = el => {
+    if (el.closest('[hidden],[aria-hidden=true],[inert],template')) return false;
+    const style = getComputedStyle(el);
+    const box = el.getBoundingClientRect();
+    return style.display !== 'none' && style.visibility !== 'hidden' && box.width >= 1 && box.height >= 1;
   };
-  const biggest = () => {
-    let best = null;
-    let bn = -1;
-    for (const t of document.querySelectorAll('table,[role=grid],[role=table]')) {
-      if (!shown(t)) continue;
-      const n = t.querySelectorAll('tr,[role=row]').length;
-      if (n > bn) {
-        best = t;
-        bn = n;
+  const cells = r => Array.from(r.querySelectorAll(CELL)).filter(c => c.closest(ROW) === r);
+  const groups = new Map();
+  const rowOf = r => (groups.has(r) ? groups.get(r)+'\t' : '') + cells(r).map(c => {
+    // Solo le celle della riga corrente. Le tabelle annidate hanno un loro indice.
+    if (!c.querySelector(TABLE+',script,style,template')) return norm(c.innerText || c.textContent);
+    const copy = c.cloneNode(true);
+    for (const t of copy.querySelectorAll(TABLE+',script,style,template')) t.remove();
+    return norm(copy.textContent);
+  }).join('\t');
+  const describe = (el, index) => {
+    const all = Array.from(el.querySelectorAll(ROW)).filter(r => r.closest(TABLE) === el);
+    let n = 0;
+    for (const r of all) {
+      const cc = cells(r);
+      if (r.parentElement.tagName !== 'THEAD' && !(cc.length && cc.every(c =>
+        c.matches('[role=columnheader],th:not([scope=row]):not([scope=rowgroup]):not([role=rowheader])')))) break;
+      n++;
+    }
+    // Some spec tables alternate one spanning group label and a body of key/value pairs.
+    const groupHeads=all.filter(r=>r.parentElement.tagName==='THEAD');
+    const grouped=groupHeads.length>1 && groupHeads.every(r=>{
+      const cc=cells(r);
+      return cc.length===1 && cc[0].colSpan>1;
+    });
+    let group='';
+    if (grouped) for (const r of all) {
+      if (r.parentElement.tagName==='THEAD') group=rowOf(r);
+      else groups.set(r,group);
+    }
+    const header = grouped ? '' : all.slice(0,n).map(rowOf).join('\n');
+    const caption = norm(el.querySelector(':scope > caption')?.textContent || el.getAttribute('aria-label'));
+    const rows = grouped ? all.filter(r=>groups.has(r)) : all.slice(n);
+    const hidden = !shown(el);
+    const name = norm([caption,header.replace(/\t/g,' / ')].filter(Boolean).join(' · ')) || (a.en?'No header':'senza intestazione');
+    const label = '@' + index + ' (' + rows.length + ') ' + (name.length > 110 ? name.slice(0,109)+'…' : name);
+    return {el, index, rows, header, caption, hidden, grouped, label:label+(hidden?' [hidden]':'')};
+  };
+  const across = a.selector === '@*';
+  if (across && (a.ref || !a.alts?.length)) return {err:'@* requires filter with exact keys and no ref'};
+  let index = /^@\d+$/.test(a.selector || '') ? Number(a.selector.slice(1)) : null;
+  let candidates;
+  if (a.ref || (a.selector && !across && index === null)) {
+    let el;
+    try { el = a.ref ? reg?.byId.get(a.ref) : document.querySelector(a.selector); }
+    catch { return {err:'selettore CSS non valido'}; }
+    if (el && !el.matches(TABLE)) el = el.closest(TABLE) || el.querySelector(TABLE);
+    if (!el) return {err:a.en?'No table found':'tabella non trovata'};
+    candidates = [el];
+  } else {
+    const all=Array.from(document.querySelectorAll(TABLE));
+    // Preserve visible indices. Only auto-discover ordinary inactive tab panels.
+    candidates = all.filter(shown);
+    const visible=new Set(candidates);
+    const panels=all.filter(el=>!visible.has(el) && el.closest('[role=tabpanel],.tab-pane') &&
+      !el.closest('template,[inert],dialog:not([open])') && el.querySelector(ROW));
+    candidates.push(...panels);
+  }
+  if (!candidates.length) {
+    const err=a.en?'No table found':'tabella non trovata';
+    // Some lists look tabular but are repeated articles. Suggest an observed
+    // CSS selector, without pretending that arbitrary blocks are table cells.
+    if (!a.selector && !a.ref && !a.section) {
+      const counts=new Map();
+      for (const el of Array.from(document.querySelectorAll('article[class],li[class],div[class]')).slice(0,2500)) {
+        if (el.childElementCount<2 || el.closest('nav,header,footer,aside,form,[role=navigation]') ||
+            !el.querySelector('h2,h3,h4,[role=heading]')) continue;
+        for (const cls of el.classList) {
+          if (!/^[a-zA-Z_][\w-]{1,39}$/.test(cls) || /^(?:col-|row$|container|grid-|d-|flex|text-)/.test(cls)) continue;
+          const sel=el.localName+'.'+cls;
+          counts.set(sel,(counts.get(sel)||0)+1);
+        }
+      }
+      const best=[...counts].sort((a,b)=>b[1]-a[1])[0];
+      if (best && best[1]>=5) {
+        const [sel,n]=best;
+        const nodes=document.querySelectorAll(sel);
+        if (nodes.length===n && shown(nodes[0])) {
+          // 0.5.32 (d4): no table but repeated blocks (cards, entries): read them as rows, one column per kind of text
+          // element (tag.class) seen in the first blocks, instead of an error that costs the caller one more call
+          const sigOf=e=>e.localName+(e.classList[0] && /^[a-zA-Z_][\w-]{0,39}$/.test(e.classList[0]) ? '.'+e.classList[0] : '');
+          const cols=[];
+          for (const nd of Array.from(nodes).slice(0,5)) for (const e of nd.querySelectorAll('*')) {
+            if (e.firstElementChild || !norm(e.textContent) || e.closest('script,style,template') || cols.includes(sigOf(e)) || cols.length>=8) continue;
+            cols.push(sigOf(e));
+          }
+          if (cols.length>=2) {
+            const all=Array.from(nodes).filter(shown).map(nd=>cols.map(c=>{const e=Array.from(nd.querySelectorAll(c)).find(x=>!x.firstElementChild); return e ? norm(e.textContent) : '';}).join('\t'));
+            const note='['+(a.en ? 'no table: '+all.length+' repeated blocks "'+sel+'" read as rows' : 'nessuna tabella: '+all.length+' blocchi ripetuti "'+sel+'" letti come righe')+']\n';
+            const alts=a.alts || [];
+            const meta={header:cols, note, info:'', multi:false, selected:0};
+            if (a.cache && !alts.length && all.length<=a.maxRows) return {...meta, start:0, total:all.length, rows:all, complete:true};
+            const hits=alts.length ? all.filter(row=>{const v=(a.column ? row.split('\t')[a.column-1] || '' : row).toLowerCase(); return alts.some(x=>v.includes(x));}) : all;
+            return {...meta, start:a.offset, total:hits.length, original:alts.length ? all.length : undefined, rows:hits.slice(a.offset,a.offset+a.maxRows)};
+          }
+          const hint=a.records && window.__cbContent?.recordHint?.(nodes);
+          return {err:err+' · '+n+' blocks, '+(hint || 'try mode:"text" selector:"'+sel+'"')};
+        }
       }
     }
-    return best || document.querySelector('table,[role=grid],[role=table]');
+    return {err};
+  }
+  if (a.section) {
+    const key=s=>norm(s).replace(/\s*[¶#]$/,'').normalize('NFKC').toLowerCase().replace(/[\s_–—-]+/g,' ');
+    const q=a.section.trim();
+    const headings=Array.from(document.querySelectorAll('h1,h2,h3,h4,h5,h6,[role=heading]'))
+      .filter(h=>shown(h) && norm(h.innerText || h.getAttribute('aria-label')));
+    const title=h=>h.innerText || h.getAttribute('aria-label');
+    const hits=headings.filter((h,i)=>/^@\d+$/.test(q) ? q==='@'+(i+1) :
+      q.startsWith('#') ? h.id===q.slice(1) || h.contains(document.getElementById(q.slice(1))) : key(title(h))===key(q));
+    // 0.5.30: a table caption works as a section name; a missing heading lists what exists
+    const byCaption=hits.length ? [] : candidates.map((t,i)=>({t,i:i+1})).filter(({t})=>t.caption && key(t.caption.innerText || '')===key(q));
+    if (byCaption.length===1) index=byCaption[0].i;
+    else if (hits.length!==1) return {err:hits.length ? 'Ambiguous heading. Use selector:"@0" for tables' :
+      'Missing heading "'+q.slice(0,60)+'". Headings: '+headings.slice(0,10).map(h=>'"'+norm(title(h)).slice(0,40)+'"').join(', ')+
+      '. Tables: selector:"@0" lists them'};
+    else {
+      const level=h=>Number(h.getAttribute('aria-level')) || Number(h.tagName[1]) || 2;
+      const h=hits[0], end=headings.slice(headings.indexOf(h)+1).find(n=>level(n)<=level(h));
+      const inside=candidates.map((t,i)=>({t,i:i+1})).filter(({t})=>
+        (h.compareDocumentPosition(t)&4) && !t.contains(h) && (!end || (t.compareDocumentPosition(end)&4)));
+      if (inside.length!==1) return {err:inside.length ?
+        'Multiple tables in section. Use selector: '+inside.slice(0,8).map(x=>'@'+x.i).join(', ') :
+        'No table in section. Use selector:"@0" for tables'};
+      index=inside[0].i;
+    }
+  }
+  if (index && !candidates[index-1]) return {err:a.en ? 'No table @'+index+': '+candidates.length+' available, selector:"@0" lists them' : 'tabella non trovata: '+candidates.length+' disponibili, selector:"@0" per elencarle'};
+  const alts = a.alts || [];
+  const tables = index ? [describe(candidates[index-1], index)] : candidates.map((el,i) => describe(el,i+1));
+  const noteFor = t => (t.hidden ? '[hidden table]\n' : '') + (t.grouped
+    ? '[first column: group]' + (t.rows.every(r=>cells(r).length===2) ? ' Group\tAttribute\tValue' : '') + '\n' : '');
+  if (across) {
+    // Match whole cells. Preserve the requested key order and every matching source.
+    const keys = new Map(alts.map(term=>[norm(term),[]]));
+    const column = (a.column || 1)-1;
+    let original = 0;
+    for (const t of tables) {
+      if (t.hidden) continue;
+      for (const row of t.rows) {
+        if (!shown(row)) continue;
+        original++;
+        const line = rowOf(row);
+        const matches = keys.get(line.split('\t')[column]?.toLowerCase());
+        if (matches) matches.push({index:t.index,header:t.header,line});
+      }
+    }
+    const missing = [...keys].filter(([,v])=>!v.length).map(([k])=>k);
+    const hits = [...keys.values()].flat();
+    return {start:a.offset,total:hits.length,original,across:true,missing,
+      companions:companions(), inventory:a.cache ? tables.map(t=>t.label) : undefined,
+      rows:hits.slice(a.offset,a.offset+a.maxRows)};
+  }
+  // A small inventory already has the rows in hand. Preserve their DOM
+  // numbers, never infer a table from a clipped index label or a ranked list.
+  function companions(skip) {
+    if (!a.companions || tables.length > 10) return;
+    let left = 128 * 1024, remaining = 400;
+    const out = [];
+    for (const t of tables) {
+      if (t === skip || t.rows.length > remaining) continue;
+      const rows = [];
+      left -= t.header.length;
+      for (const r of t.rows) {
+        const line = rowOf(r);
+        left -= line.length + 1;
+        if (left < 0) return out;
+        rows.push(line);
+      }
+      if (left < 0) break;
+      remaining -= rows.length;
+      out.push({selected:t.index, header:t.header, note:noteFor(t), start:0, total:rows.length, rows, complete:true});
+    }
+    return out;
+  }
+  if (index === 0) {
+    return {start:0,total:tables.length,rows:tables.map(t=>t.label),indexOnly:true,complete:true, companions:companions()};
+  }
+  const score = t => {
+    const {el,header,rows,caption} = t;
+    const nav = el.closest('nav,[role=navigation],[role=presentation],.navbox,.vertical-navbox,.infobox,.sidebar,.metadata');
+    let points = (header ? 8 : 0) + Math.min(rows.length,20) + (el.matches('.sortable,.wikitable,[aria-sort]') ? 6 : 0);
+    if (nav || (rows.length<=3 && el.querySelectorAll('a[href]').length>=2 &&
+        /\bprev(?:ious)?\b.*\bnext\b/i.test(norm(el.innerText)))) points -= 100;
+    if (t.hidden) points -= 10000;
+    if (alts.length) {
+      const labels = (header+' '+caption).toLowerCase();
+      const sample = rows.slice(0,40).map(r=>norm(r.textContent).toLowerCase());
+      const first = sample.map((_,i)=>norm(rows[i].querySelector(CELL)?.textContent).toLowerCase());
+      for (const term of alts) {
+        if (labels.includes(term)) points += 30;
+        if (first.includes(term)) points += 45;
+        else if (sample.some(s=>s.includes(term))) points += 3;
+      }
+      // A parità di termini preferisci dati descrittivi a soli flag e codici.
+      if (sample.some(s=>s.length>40)) points += 4;
+    }
+    return points;
   };
-  let el = a.ref ? reg && reg.byId.get(a.ref) : a.selector ? document.querySelector(a.selector) : biggest();
-  if (!el) return { err: 'tabella non trovata' };
-  if (!/^(table)$/i.test(el.tagName) && !/^(grid|table)$/.test(el.getAttribute('role') || '')) el = el.querySelector('table,[role=grid],[role=table]') || el;
-  const cut = (s) => {
-    s = (s || '').replace(/\s+/g, ' ').trim();
-    return s.length > 60 ? s.slice(0, 59) + '…' : s;
-  };
-  const rows = [...el.querySelectorAll('tr,[role=row]')].map((r) => [...r.querySelectorAll('th,td,[role=cell],[role=columnheader],[role=gridcell]')].map((c) => cut(c.innerText || c.textContent)).join('\t'));
-  return { total: rows.length, rows: rows.slice(a.offset, a.offset + a.maxRows) };
+  const multi = tables.length > 1;
+  const inventory = multi && a.cache ? tables.map(t => t.label) : undefined;
+  if (multi) {
+    for (const t of tables) t.score = score(t);
+    tables.sort((a,b)=>b.score-a.score);
+  }
+  const chosen = tables[0];
+  const note = noteFor(chosen);
+  const info = multi && a.en ? 'Table @'+chosen.index+'/'+tables.length+' · selector:"@0" for list\n'+tables.slice(0,6).map(t=>t.label).join('\n') : multi ? 'tabella @'+chosen.index+' di '+tables.length+' · selector:"@N" per scegliere, "@0" per elenco\n' +
+    tables.slice(0,6).map(t=>t.label).join('\n') : '';
+  const all = chosen.rows;
+  const meta = {header:chosen.header, note, info, multi, inventory, selected:chosen.index,
+    companions: multi ? companions(chosen) : undefined};
+  if (a.summary && (!a.cache || all.length > a.maxRows)) {
+    const ends = all.length ? [rowOf(all[0]),rowOf(all.at(-1))] : [];
+    return {...meta, start:0, total:all.length, ends};
+  }
+  if (a.cache && all.length <= a.maxRows) {
+    return {...meta, start:0, total:all.length, rows:all.map(rowOf), complete:true};
+  }
+  const start = a.offset;
+  if (!alts.length) {
+    return {...meta, start, total:all.length, rows:all.slice(start,start+a.maxRows).map(rowOf)};
+  }
+  const rows = [];
+  let total = 0;
+  for (const r of all) {
+    const row = rowOf(r);
+    const lower = (a.column ? row.split('\t')[a.column-1] || '' : row).toLowerCase();
+    if (alts.some(v=>lower.includes(v)) && total++ >= start && rows.length < a.maxRows) rows.push(row);
+  }
+  return {...meta, start, total, original:all.length, rows};
+}
+
+export function openLinksInPage({opened,query,limit,skip=0}) {
+  if (!window.__cbContent?.unchanged?.(opened)) return null;
+  const links=window.__cbContent?.linkMatches?.(query,limit+skip)?.slice(skip);
+  return links?.length ? {text:links.join('\n')} : null;
 }
 
 export function findTextInPage(a) {
+  const skip = a.skip || 0;
+  const links=a.links && window.__cbContent?.linkMatches?.(a.query, skip+a.max);
+  if (links?.length) return {hits:links.slice(skip), matched:links.length};
   const unmark = (() => {
     // date scritte solo nell'attributo (GitHub <relative-time> con il testo nello shadow DOM, "5 days ago", "Dec 1"):
     // durante la lettura si aggiunge la data ISO accanto all'elemento, poi si toglie (la pagina resta com'era)
@@ -1424,7 +2076,7 @@ export function findTextInPage(a) {
       for (const t of document.querySelectorAll('time[datetime],relative-time[datetime],local-time[datetime],time-ago[datetime]')) {
         const iso = (t.getAttribute('datetime') || '').trim().slice(0, 10);
         if (!/^\d{4}-\d{2}-\d{2}$/.test(iso)) continue;
-        const vis = (t.innerText || '').trim();
+        const vis = (t.innerText || t.shadowRoot?.textContent || '').trim();
         if (/\b(1[89]|20)\d{2}\b/.test(vis)) continue;
         const sp = document.createElement('span');
         sp.textContent = vis ? ' (' + iso + ')' : ' ' + iso;
@@ -1446,6 +2098,7 @@ export function findTextInPage(a) {
   // "a|b|c": basta una delle alternative
   const qs = String(a.query).toLowerCase().split('|').map((s) => s.trim()).filter(Boolean);
   const hits = [];
+  let matched = 0;
   const clean = (x) => (x || '').replace(/\s+/g, ' ').trim();
   let lastPre = '';
   // riga di codice finita nel testo della pagina (script pubblicitari scritti come testo): non e' contenuto
@@ -1472,6 +2125,15 @@ export function findTextInPage(a) {
         break;
       }
       let line = next && next.length <= 160 ? l + ' | ' + next : l;
+      // 0.5.30: record lists ("RK0 / East VS0 / RK1"): when the line after the match has the same shape as the line
+      // before it, it is the next record's header. The context is then the line before, not the one after.
+      if (next && !t[i].includes('\t')) {
+        let prev = '';
+        for (let j = i - 1; j >= 0 && j >= i - 3 && !prev; j--) prev = clean(t[j]);
+        const shape = (x) => x.length + x[0] + x.replace(/[\p{L}\p{N}]/gu, '');
+        const runs = (x) => x[0] + x.slice(1).replace(/\p{N}+/gu, '0').replace(/\p{L}+/gu, 'a');
+        if (prev && prev !== next && prev.length <= 40 && (shape(prev) === shape(next) || runs(prev) === runs(next))) line = prev + ' | ' + l;
+      }
       // voce puntata di un gruppo ("• Total" sotto "Population (2026)"): si antepone l'intestazione del gruppo
       if (/^[•·\-–]\s/.test(l)) for (let j = i - 1; j >= 0 && j >= i - 8; j--) {
         const h = clean(t[j]);
@@ -1505,7 +2167,18 @@ export function findTextInPage(a) {
         if (pre && pre !== lastPre) line = pre + ' › ' + line;
         if (pre) lastPre = pre;
       }
-      hits.push(line.length > 260 ? line.slice(0, 259) + '…' : line);
+      if (line.length > 260) {
+        const text = line.toLowerCase();
+        let at = Infinity, size = 0;
+        for (const term of qs) {
+          const pos = text.indexOf(term);
+          if (pos >= 0 && pos < at) { at = pos; size = term.length; }
+        }
+        const from = Math.max(0, Math.min(line.length - 258, at - Math.floor(Math.max(0, 258 - size) / 3)));
+        line = (from ? '…' : '') + line.slice(from, from + 258) + (from + 258 < line.length ? '…' : '');
+      }
+      if (matched++ < skip) continue;
+      hits.push(line);
       if (hits.length >= a.max) break;
     }
   }
@@ -1546,37 +2219,10 @@ export function findTextInPage(a) {
       if (id) hits[k] += ` [${id}]`;
     }
   }
-  if (!hits.length && a.words) {
-    // nessuna riga con la frase intera ("Napoli superficie km"): righe con le singole parole, prima quelle con piu' parole
-    const STOP = /^(di|da|del|della|dei|il|la|le|lo|gli|un|una|ed?|od?|of|the|an?|and|or|in|on|for|to|with|per|con|su|at|by)$/;
-    const fold = (x) => clean(x).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
-    const words = [...new Set(qs.flatMap((q) => fold(q).split(/\s+/)).filter((w) => w.length >= 2 && !STOP.test(w)))];
-    if (words.length >= 2) {
-      const scored = [];
-      for (let i = 0; i < t.length; i++) {
-        const l = clean(t[i]);
-        if (!l || l.length > 300) continue;
-        const low = fold(l);
-        const n = words.filter((w) => low.includes(w)).length;
-        if (n) scored.push({ n, i, l });
-      }
-      scored.sort((x, y) => y.n - x.n || x.i - y.i);
-      const best = scored.length ? scored[0].n : 0;
-      for (const x of scored.slice(0, Math.min(a.max, 12))) {
-        if (best >= 2 && x.n < 2 && hits.length >= 4) break;
-        // etichetta corta: il valore sta nella riga dopo (come sopra)
-        let next = '';
-        if (x.l.length <= 40) for (let j = x.i + 1; j < t.length && j <= x.i + 3 && !next; j++) next = clean(t[j]);
-        const line = next && next.length <= 100 ? x.l + ' | ' + next : x.l;
-        hits.push(line.length > 200 ? line.slice(0, 199) + '…' : line);
-      }
-      if (hits.length) return { hits, words: true };
-    }
-  }
-  return { hits };
+  return { hits, matched };
 }
 
-export function describeInPage(id) {
+export function describeInPage({ id, offset, max, allowSuggestions }) {
   const reg = window.__cb;
   const el = reg && reg.byId.get(id);
   if (!el) return { err: 'ref scaduto' };
@@ -1586,9 +2232,18 @@ export function describeInPage(id) {
   };
   const o = { tag: el.tagName.toLowerCase(), type: el.type || '', text: cut(el.innerText || el.textContent, 300) };
   if (el.tagName === 'SELECT') {
-    o.options = [...el.options].slice(0, 150).map((x) => cut(x.label || x.text, 40));
+    // Il testo del select ripete le opzioni e spesso viene tagliato a metà.
+    o.text = '';
+    o.optionCount = el.options.length;
+    o.options = Array.prototype.slice.call(el.options, 0, 150).map((x) => cut(x.label || x.text, 40));
     o.selected = [...el.selectedOptions].map((x) => cut(x.label || x.text, 40));
-  } else if ('value' in el && el.type !== 'password') o.value = cut(el.value, 300);
+  } else if ('value' in el && el.type !== 'password') {
+    o.value = cut(el.value, 300);
+    if (allowSuggestions && el.matches('input[list]')) {
+      o.suggestions = window.__cbContent?.suggestions?.(el, offset, Math.min(150, max || 50), false);
+      if (o.suggestions) o.value = el.value;
+    }
+  }
   if (el.href && typeof el.href === 'string') o.href = el.href;
   const r = el.getBoundingClientRect();
   const f = (v, d) => Math.round((v / d) * 1000) / 1000;
@@ -1606,9 +2261,9 @@ export function describeInPage(id) {
  * serializzate una per una: l'analisi sta qui per essere condivisa da schede e schede tecniche.
  */
 export function priceHelperInPage() {
-  if (window.__cbPrice && window.__cbPrice.v === 2) return;
+  if (window.__cbPrice && window.__cbPrice.v === 3) return;
   const CUR = '(?:€|eur\\b|euro\\b|\\$|£|chf)';
-  const AMT = "(\\d{1,3}(?:[.\\s\\u00a0']\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)";
+  const AMT = "(\\d{1,3}(?:[.,\\s\\u00a0']\\d{3})+(?:[.,]\\d{1,2})?|\\d+(?:[.,]\\d{1,2})?)";
   const MONEY = new RegExp(`${CUR}\\s?${AMT}|${AMT}\\s?${CUR}`, 'i');
   const MONEYG = new RegExp(MONEY.source, 'gi');
   const num = (s) => {
@@ -1654,6 +2309,11 @@ export function priceHelperInPage() {
     // un riquadro che contiene un altro riquadro con importo: conta il piu' interno
     const list = [...units].filter((u) => ![...units].some((o) => o !== u && u.contains(o)));
     let price = null;
+    const currency = m => {
+      const code = m?.[0].match(/€|£|\$|euro?|chf/i)?.[0].toUpperCase();
+      return code?.startsWith('EUR') ? '€' : code;
+    };
+    let unit, shipUnit, refUnit;
     let ship = null;
     let ref = null;
     let refKind = '';
@@ -1683,8 +2343,8 @@ export function priceHelperInPage() {
         const pre = ams.filter((m) => m.index < si);
         const post = ams.filter((m) => m.index > si);
         if (pre.length && post.length) {
-          if (price === null) price = num(pre[0][1] || pre[0][2]);
-          if (ship === null) ship = num(post[0][1] || post[0][2]);
+          if (price === null) { price = num(pre[0][1] || pre[0][2]); unit = currency(pre[0]); }
+          if (ship === null) { ship = num(post[0][1] || post[0][2]); shipUnit = currency(post[0]); }
           continue;
         }
       }
@@ -1694,16 +2354,17 @@ export function priceHelperInPage() {
       }
       const shipHere = si >= 0 && !(ams.length && ams[0].index < si);
       if (shipHere || (SHIP.test(prev) && !FREE.test(prev) && !MONEY.test(prev) && !REFL.test(ctx))) {
-        if (ship === null) ship = amt;
+        if (ship === null) { ship = amt; shipUnit = currency(ams[0]); }
       } else if (COND.test(t)) {
         if (cond.length < 2) cond.push(t.slice(0, 60));
       } else if (struck || REFL.test(t) || REFL.test(prev)) {
         if (ref === null) {
           ref = amt;
+          refUnit = currency(ams[0]);
           const m = /consigliat|listino|30 giorni|30 days|rrp|uvp/i.exec(ctx);
           refKind = m ? (/30/.test(m[0]) ? 'minimo 30 gg' : /listino/i.test(m[0]) ? 'listino' : 'consigliato') : 'barrato';
         }
-      } else if (price === null) price = amt;
+      } else if (price === null) { price = amt; unit = currency(ams[0]); }
     }
     const all = tidy(c.innerText || '');
     if (ship === null && FREE.test(all)) ship = 0;
@@ -1711,14 +2372,16 @@ export function priceHelperInPage() {
       const m = CONDTXT.exec(tidy(line));
       if (m && cond.length < 2 && !cond.some((x) => m[0].includes(x) || x.includes(m[0]))) cond.push(m[0].trim().slice(0, 60));
     }
-    if (ref !== null && price !== null && ref <= price) ref = null;
-    return { price, ship, tot: price !== null && ship !== null ? Math.round((price + ship) * 100) / 100 : null, ref, refKind, cond };
+    if (ref !== null && price !== null && (ref <= price || refUnit !== unit)) ref = null;
+    const mixed = !!(unit && shipUnit && unit !== shipUnit);
+    return { price, ship, unit, shipUnit, refUnit, mixed, tot: !mixed && price !== null && ship !== null ? Math.round((price + ship) * 100) / 100 : null, ref, refKind, cond };
   };
-  fn.v = 2;
+  fn.v = 3;
   window.__cbPrice = fn;
 }
 
 export function readCardsInPage(a) {
+  if (a.opened && !window.__cbContent?.unchanged?.(a.opened)) return { changed: true };
   // display:contents (componenti Angular/Lit) non ha un riquadro proprio: conta quello dei figli
   const vis = (e, d = 0) => {
     const s = getComputedStyle(e);
@@ -1806,7 +2469,14 @@ export function readCardsInPage(a) {
       const lens = sample.map((t) => t.join(' ').length);
       const avg = lens.reduce((x, y) => x + y, 0) / lens.length;
       const avgParts = sample.reduce((x, t) => x + t.length, 0) / sample.length;
-      if (avg < 15 || avgParts < 2.5) return;
+      if (avg < 15 || avgParts < 2.5) {
+        // Sparse catalogues can consist entirely of name + amount. Require
+        // a product container and a separate monetary field, never just times.
+        const money = /^(?:[$€£]\s*\d[\d.,]*|\d[\d.,]*\s*(?:[$€£]|EUR|USD|GBP))$/i;
+        const product = 'article,.product,.product-item,.product-card,[itemtype$="/Product"],[data-product-id]';
+        if (!sample.every((t,i) => shown[i].matches(product) && t.length >= 2 &&
+            t.some(v => money.test(v)) && t.some(v => /\p{L}{2}/u.test(v) && !money.test(v)))) return;
+      }
       // orari e prezzi: i risultati veri li hanno, le etichette dei filtri no
       const rich = sample.filter((t) => DATA.test(t.join(' '))).length / sample.length;
       const score = shown.length * Math.min(avg, 250) * Math.min(avgParts, 8) * (1 + 2 * rich);
@@ -1882,7 +2552,7 @@ export function readCardsInPage(a) {
       how = f.tagName.toLowerCase() + (shared.length ? '.' + shared.slice(0, 2).join('.') : '');
     }
   }
-  if (!cards.length) return { err: 'nessun gruppo di schede ripetute: usa selector, oppure mode "table"/"text"' };
+  if (!cards.length) return { err: a.en?'No repeated cards. Try selector, table or text mode.':'nessun gruppo di schede ripetute: usa selector, oppure mode "table"/"text"' };
   // riquadri in testa o in coda senza prezzi ne' orari (widget "bestseller", intestazioni) in un elenco che li ha quasi sempre
   if (!a.selector && cards.length >= 5) {
     const has = cards.map((c) => DATA.test(visText(c).join(' ')));
@@ -1896,11 +2566,14 @@ export function readCardsInPage(a) {
   }
   // i pulsanti e i link di ogni scheda escono con il loro ref: si sceglie un risultato senza un'altra vista
   const ACT = 'a[href],button,[role=button],[role=link],[role=tab],[role=radio],[role=checkbox],input:not([type=hidden]),select,textarea';
-  const byEl = window.__cb && window.__cb.byEl;
+  // URL reads must use the same labels, grouping and links as a background
+  // page. Ref markup changes all three before the strings are formatted.
+  const byEl = !a.opened && window.__cb?.byEl;
   const idOf = (e) => (byEl && e && byEl.get(e)) || '';
   const partsOf = cards.map((c) => {
     const parts = [];
     const done = new Set();
+    const linked = new Set();
     const whole = idOf(c.closest(ACT)) || (c.matches(ACT) ? idOf(c) : '');
     const w = document.createTreeWalker(c, NodeFilter.SHOW_TEXT);
     const hidden = [];
@@ -1914,12 +2587,17 @@ export function readCardsInPage(a) {
         if (sr && !hidden.includes(t)) hidden.push(t);
         continue;
       }
-      let v = t.length > 60 ? t.slice(0, 59) + '…' : t;
       const act = pe.closest(ACT);
+      const heading = pe.closest('h1,h2,h3,h4,h5,h6,[role=heading],.title');
+      const title = heading && c.contains(heading) ? heading : act?.tagName === 'A' && act !== c && c.contains(act) ? act : null;
+      const label = title ? window.__cbContent?.fullTitle(title, title.innerText || t) || t : t;
+      const cap = title ? 240 : 60;
+      let v = label.length > cap ? label.slice(0, cap-1) + '…' : label;
       const id = act && act !== c && c.contains(act) ? idOf(act) : '';
       if (id) {
         if (done.has(id)) continue;
         done.add(id);
+        if (act.tagName === 'A' && /^https?:/.test(act.href)) linked.add(act.href);
         v = `[${id} ${v}]`;
       }
       if (parts[parts.length - 1] !== v && !parts.includes(v)) parts.push(v);
@@ -1929,11 +2607,30 @@ export function readCardsInPage(a) {
       if (!id || done.has(id) || !vis(e) || done.size > 5) continue;
       done.add(id);
       const lab = (e.getAttribute('aria-label') || e.getAttribute('title') || (typeof e.value === 'string' ? e.value : '') || e.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 40);
+      // Immagine e titolo dello stesso prodotto: basta il link con il nome.
+      // Non accorpare comandi, download, URL diversi o link con un'etichetta.
+      if (!lab && e.tagName === 'A' && linked.has(e.href) && e.querySelector('img') &&
+          !e.matches('[onclick],[role],[download],[target]')) continue;
       parts.push(`[${id}${lab ? ' ' + lab : ''}]`);
     }
     // testo uguale all'etichetta di un pulsante della scheda ("Aggiungi al carrello" | [e64 Aggiungi al carrello]): solo il pulsante
     for (let k = parts.length - 1; k >= 0; k--) if (!parts[k].startsWith('[') && parts.some((y) => y.startsWith('[') && y.endsWith(' ' + parts[k] + ']'))) parts.splice(k, 1);
     // riassunto per i lettori di schermo ("partenza ore 18:28 arrivo ore 19:16") solo se porta orari, prezzi o date che non si vedono
+    const rating = window.__cbContent?.rating(c);
+    if (rating && !parts.includes(rating)) parts.push(rating);
+    if (!parts.length) {
+      const alt = window.__cbContent?.fullTitle(c, '');
+      if (alt) parts.push(alt);
+    }
+    const card = window.__cbContent?.cardLabel?.(c);
+    if (card && parts.includes(card.title)) {
+      parts.splice(parts.indexOf(card.title),1);
+      parts.unshift('title: '+card.title);
+      for (const tag of card.tags) {
+        const pos = parts.indexOf(tag);
+        if (pos>=0) parts[pos]='badge: '+tag;
+      }
+    }
     const shownText = parts.join(' ');
     const extra = hidden.filter((t) => (t.match(/\d{1,2}[:.]\d{2}\b|\d+,\d{2}|\d{1,2}\/\d{1,2}/g) || []).some((x) => !shownText.includes(x)));
     if (extra.length) parts.unshift(...extra.map((t) => (t.length > 120 ? t.slice(0, 119) + '…' : t)));
@@ -1947,17 +2644,23 @@ export function readCardsInPage(a) {
     let url = '';
     if (a.links) {
       // link della scheda: la scheda intera, altrimenti il link con il testo piu' lungo (il titolo)
-      let l = c.closest('a[href]') || (c.matches('a[href]') ? c : null);
-      if (!l) {
-        let bestLen = -1;
-        for (const x of c.querySelectorAll('a[href]')) {
-          const n = (x.innerText || '').trim().length;
-          if (n > bestLen && !/^(javascript|mailto|tel):/i.test(x.getAttribute('href') || '')) [l, bestLen] = [x, n];
-        }
+      const outer = c.closest('a[href]');
+      const candidates = [...(outer ? [outer] : []), ...c.querySelectorAll('a[href]')];
+      const here = cleanUrl(location.href);
+      let best = -1;
+      for (const x of candidates) {
+        const attr = (x.getAttribute('href') || '').trim();
+        if (!attr || attr.startsWith('#') || !/^https?:/.test(x.href)) continue;
+        const href = cleanUrl(x.href);
+        if (!href || href === here) continue;
+        const score = (x === outer ? 2000 : 0) + (x.querySelector('h1,h2,h3,h4,h5,h6') || x.closest('h1,h2,h3,h4,h5,h6') ? 1000 : 0) +
+          Math.min(500, (x.innerText || '').trim().length);
+        if (score > best) { url = href; best = score; }
       }
-      if (l) url = cleanUrl(l.href);
     }
-    return { parts, whole, url, pr };
+    // Solo per il diff locale. I riferimenti non vanno ricavati dai prezzi o dal testo della pagina.
+    const group = a.cover ? { ids: [...done, whole].filter(Boolean), text: (c.innerText || c.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 161) } : undefined;
+    return { parts, whole, url, pr, group };
   });
   // testi presenti in tutte le schede (stazioni di partenza e arrivo, etichetta del pulsante): una riga "in tutte"
   const common = [];
@@ -1972,7 +2675,7 @@ export function readCardsInPage(a) {
           common.push(`[ref]=${lab}`);
           for (const x of partsOf) x.parts = x.parts.map((y) => (isLab(y) ? y.slice(0, y.indexOf(' ')) + ']' : y));
         }
-      } else if (p.length >= 3 && !/^[\d\s.,:€$£%-]+$/.test(p) && every((x) => x === p)) {
+      } else if (p.length >= 3 && !p.startsWith('title: ') && !p.endsWith('/5 ★') && !/^[\d\s.,:€$£%-]+$/.test(p) && every((x) => x === p)) {
         common.push(p);
         for (const x of partsOf) x.parts = x.parts.filter((y) => y !== p);
       }
@@ -1988,27 +2691,44 @@ export function readCardsInPage(a) {
       common.push(`url:${o0}+percorso`);
     }
   }
-  const eur = (n) => n.toFixed(2).replace('.', ',');
-  const items = partsOf.slice(0, 300).map(({ parts, whole, url, pr }) => {
-    let s = parts.join(' | ');
+  const items = partsOf.map(({ parts, whole, url, pr, group }) => {
+    // Per le schede titolo/prezzo i delimitatori dei ref separano già i campi.
+    const simple = parts.length >= 2 && /^\[(?:f\d+)?e\d+ /.test(parts[0]) &&
+      /^[\d.,\s€£$]+$/.test(parts[1]) && parts.slice(2).every(p => /^\[(?:f\d+)?e\d+\]$/.test(p));
+    let s = parts.join(simple ? ' ' : ' | ');
     if (s.length > 320) s = s.slice(0, 319) + '…';
     if (pr) {
-      if (pr.tot !== null && pr.ship) s += ` | tot ${eur(pr.tot)}€ (sped ${eur(pr.ship)}€)`;
+      const money = n => !pr.unit || pr.unit === '€' ? n.toFixed(2).replace('.', ',')+'€' : pr.unit + n.toFixed(2);
+      if (pr.mixed) s += ' | spedizione in valuta diversa';
+      if (pr.tot !== null && pr.ship) s += ` | tot ${money(pr.tot)} (sped ${money(pr.ship)})`;
       if (pr.ref !== null && pr.price !== null) {
         const pct = Math.round((1 - pr.price / pr.ref) * 100);
-        s += ` | rif ${eur(pr.ref)}€ ${pr.refKind} -${pct}%` + (pct >= 50 ? ' ⚠ sconto non plausibile' : /consigliato|listino/.test(pr.refKind) ? ' (non e\' un prezzo di vendita)' : '');
+        s += ` | rif ${money(pr.ref)} ${pr.refKind} -${pct}%` + (pct >= 50 ? ' ⚠ sconto non plausibile' : /consigliato|listino/.test(pr.refKind) ? ' (non e\' un prezzo di vendita)' : '');
       }
       if (pr.cond.length) s += ` | cond:"${pr.cond.join('; ')}" non confermato`;
     }
     if (whole) s += ` →${whole}`;
+    const beforeLink = s.length;
     if (url) {
       let u = origin ? url.slice(origin.length) : url;
       if (u.length > 140) u = u.slice(0, 139) + '…';
       s += ` url:${u}`;
     }
-    return { row: s, p: pr ? pr.price : null, t: pr ? (pr.tot !== null ? pr.tot : pr.price) : null };
+    return { row: s, linkLength: url ? s.length - beforeLink : 0, group, unit: pr?.unit, mixed: pr?.mixed, p: pr ? pr.price : null, t: pr ? (pr.tot !== null ? pr.tot : pr.price) : null };
   });
-  return { total: items.length, sel: how, common, items };
+  // Stato osservato nello stesso turno in cui sono state estratte le schede.
+  // I valori dei campi possono cambiare anche senza eventi o mutazioni.
+  const cacheable = a.track && items.length <= 500 && Number.isInteger(window.__cbRevision) &&
+    document.readyState === 'complete' && !document.getAnimations().some(a => a.playState === 'running') &&
+    !cards.some(c => c.matches('input,select,textarea,[contenteditable]') || c.querySelector('input,select,textarea,[contenteditable]'));
+  const state = cacheable ? {
+    revision: window.__cbRevision, time: performance.timeOrigin, url: location.href,
+    width: innerWidth, height: innerHeight, x: scrollX, y: scrollY
+  } : undefined;
+  const path = window.__cbContent?.nextPage?.() || '';
+  const next = a.links ? path : !!path;
+  const recordHint=a.records && !a.ref ? window.__cbContent?.recordHint?.(cards) : undefined;
+  return { total: items.length, sel: how, common, items, state, next, recordHint };
 }
 
 /** Risultati di una pagina di ricerca (DuckDuckGo HTML, Bing, generica): titolo, URL reale, estratto. Niente annunci. */
@@ -2039,7 +2759,8 @@ export function searchResultsInPage(a) {
       if (box.closest('.result--ad, .b_ad, [data-testid=ad]')) continue;
       const l = box.querySelector(e.link);
       if (!l || !l.getAttribute('href')) continue;
-      const url = real(l.getAttribute('href'));
+      let url;
+      try { url=new URL(real(l.getAttribute('href'))).href; } catch { continue; }
       if (!/^https?:/i.test(url) || seen.has(url)) continue;
       seen.add(url);
       const s = box.querySelector(e.snip);
@@ -2182,14 +2903,16 @@ export function specPairsInPage() {
     const m = /^([^:]{2,50}):\s*(.{1,140})$/.exec(lines[i]);
     if (m && !/https?$/i.test(m[1])) add(m[1], m[2]);
   }
-  const h1 = [...document.querySelectorAll('h1')].find(vis);
-  const title = norm(h1 ? h1.textContent : document.title).slice(0, 140);
+  const product = window.__cbContent?.product?.();
+  const h1 = product?.head || [...document.querySelectorAll('h1')].find(vis);
+  const title = norm(product?.title || (h1 ? h1.textContent : document.title)).slice(0, 140);
   // prezzo del prodotto: il primo antenato del titolo che contiene un importo
   let price = null;
   const MONEY = /(€|eur\b|\$|£|chf)\s?\d|\d[\d.,]*\s?(€|eur\b|\$|£|chf)/i;
   if (window.__cbPrice && h1) {
     let e = h1.parentElement;
     for (let k = 0; e && e !== document.body && k < 7; k++, e = e.parentElement) {
+      if (product && !product.root.contains(e)) break;
       if (MONEY.test(e.innerText || '')) {
         try {
           const p = window.__cbPrice(e);
@@ -2199,7 +2922,12 @@ export function specPairsInPage() {
       }
     }
   }
-  return { title, pairs, price };
+  const heading = product?.title || (h1 && !h1.closest('header,nav,footer') &&
+    document.querySelectorAll('h1').length===1 ? norm(h1.innerText) : '');
+  const companion = main.innerText.length<=64000 && document.getElementsByTagName('*').length<=3000 &&
+    !document.querySelector('input[type=password],textarea,[contenteditable=true]') && !window.__cbEdited;
+  return { title, pairs, price, heading, product:!!product, availability:product?.availability, companion,
+    revision:window.__cbRevision, timeOrigin:performance.timeOrigin };
 }
 
 /**
@@ -2310,4 +3038,105 @@ export function captchaFormInPage(el) {
     '.g-recaptcha,.h-captcha,.cf-turnstile,.frc-captcha,.mtcaptcha,iframe[src*="recaptcha"],iframe[src*="hcaptcha"],iframe[src*="challenges.cloudflare.com"],' +
       '[name="g-recaptcha-response"],[name="h-captcha-response"],[name="cf-turnstile-response"],input[name*="captcha" i],img[src*="captcha" i]'
   );
+}
+
+// A single, bounded observation in the current document. No navigation or synthetic clicks.
+// A numeric maximum and an application message are independent observations.
+export async function progressInPage({ selector, timeout }) {
+  const match = 'progress,[role="progressbar"]';
+  const visible = el => el && el.getClientRects().length && !el.closest('[hidden],[aria-hidden=true]') &&
+    getComputedStyle(el).visibility === 'visible';
+  const short = text => (text || '').replace(/\s+/g,' ').trim().slice(0,100);
+  function sample() {
+    const targets = selector ? document.querySelectorAll(selector) : [document];
+    const bars = new Set();
+    for (const root of targets) {
+      if (root.matches?.(match) && visible(root)) bars.add(root);
+      for (const el of root.querySelectorAll(match)) if (visible(el)) bars.add(el);
+    }
+    const items = [...bars].slice(0,32).map((el,i) => {
+      const native = el.tagName === 'PROGRESS';
+      const min = native ? 0 : Number(el.getAttribute('aria-valuemin') ?? 0);
+      const max = native ? el.max : Number(el.getAttribute('aria-valuemax') ?? 100);
+      const raw = el.getAttribute(native ? 'value' : 'aria-valuenow');
+      const now = raw?.trim() ? Number(raw) : NaN;
+      const ratio = max > min && now >= min && now <= max ? (now-min)/(max-min) : NaN;
+      const ref = (el.getAttribute('aria-labelledby') || '').split(/\s+/).filter(Boolean)
+        .map(id => document.getElementById(id)?.innerText).filter(Boolean).join(' ');
+      const prev = el.previousElementSibling;
+      const nearby = prev?.matches('span,label,strong,b,small') && visible(prev) ? prev.innerText : '';
+      const name = short(ref || el.getAttribute('aria-label') || el.labels?.[0]?.innerText || nearby) || '#'+(i+1);
+      const percent = Number.isFinite(ratio) ? (ratio===1 ? 100 : Math.min(99,Math.round(ratio*100)))+'%' : 'indeterminate';
+      const value = short(el.getAttribute('aria-valuetext'));
+      return {line:(i+1)+'. '+name+' '+percent+(value?' '+value:''), full:ratio===1};
+    });
+    const first = bars.values().next().value;
+    const scope = first?.closest('section,main,article,form,[role=main]') || document;
+    const status = [...scope.querySelectorAll('[role=status],[aria-live=polite],[id=status i],.status')]
+      .filter(visible).filter(el=>!el.querySelector(match)).map(el=>short(el.innerText)).filter(Boolean).slice(0,3).join(' | ');
+    const full = !!items.length && items.length === bars.size && items.every(i=>i.full);
+    return {count:bars.size, items, full, status};
+  }
+  const format = (r,why) => ['progress '+r.count+' ['+why+']'+(r.status?' status: '+r.status:''),
+    ...r.items.map(i=>i.line), ...(r.count>32?['First 32 only. Narrow selector.']:[])].join('\n');
+  const first = sample();
+  if (!timeout || !first.count || first.count>32) return format(first,'snapshot');
+  return new Promise(resolve => {
+    let timer, pending, last;
+    const observer = new MutationObserver(() => {
+      if (!pending) pending = setTimeout(check,60);
+    });
+    const deadline = setTimeout(()=>finish(sample(),'timeout'),timeout);
+    function finish(r,why) {
+      observer.disconnect();
+      clearTimeout(deadline);
+      clearTimeout(timer);
+      clearTimeout(pending);
+      resolve(format(r,why));
+    }
+    function check() {
+      pending = null;
+      const r = sample();
+      if (!r.count || r.count>32) return finish(r,'bars changed');
+      const key = JSON.stringify(r);
+      if (key===last) return;
+      last = key;
+      clearTimeout(timer);
+      if (!r.full) return;
+      // Do not infer completion from the bar alone. A running message may outlive 100%.
+      if (/\b(running|loading|processing|pending|working|in progress|in corso|caricamento|elaborazione)\b/i.test(r.status)) return;
+      timer = setTimeout(()=>{
+        const end = sample();
+        if (JSON.stringify(end)===key) finish(end,'bars at maximum');
+        else check();
+      }, r.status ? 200 : 500);
+    }
+    observer.observe(document.documentElement,{subtree:true,childList:true,characterData:true,attributes:true,
+      attributeFilter:['value','max','aria-valuenow','aria-valuetext','aria-valuemin','aria-valuemax','hidden','style','class','aria-hidden']});
+    check();
+  });
+}
+
+// Read computed colours, not HTML, input values or rendered pixels.
+export function styleInPage(selector) {
+  const rows = [];
+  for (const el of document.querySelectorAll(selector)) {
+    const css = getComputedStyle(el);
+    if (!el.getClientRects().length || css.visibility !== 'visible' || el.closest('[hidden],[aria-hidden=true]')) continue;
+    if (rows.length === 20) { rows.push('More matches. Narrow selector.'); break; }
+    rows.push((rows.length+1)+'. '+el.localName+' color='+css.color+' background='+css.backgroundColor);
+  }
+  if (rows.length) return rows.join('\n');
+  // Offer only real visible IDs with a numeric suffix. Never guess which one was meant.
+  if (/^#[a-zA-Z_][\w-]{1,39}$/.test(selector)) {
+    const suggestions=[];
+    for (const el of document.querySelectorAll('[id]')) {
+      if (!el.id.startsWith(selector.slice(1)) || !/^\d{1,6}$/.test(el.id.slice(selector.length-1)) ||
+          !el.getClientRects().length || getComputedStyle(el).visibility!=='visible' || el.closest('[hidden],[aria-hidden=true]')) continue;
+      suggestions.push('#'+el.id);
+      if (suggestions.length===3) break;
+    }
+    if (suggestions.length) return 'No visible matches. Try selector: '+suggestions.join(', ');
+  }
+  return 'No visible matches';
 }

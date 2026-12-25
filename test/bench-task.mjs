@@ -11,7 +11,7 @@ const servers = [...process.argv.slice(2), SERVER_ENTRY];
 const srv = await serve();
 const url = 'http://127.0.0.1:' + srv.address().port + '/orari.html';
 const tok = (s) => Math.ceil(s.length / 3.6);
-const good = (t) => /21:39/.test(t) && /9,90/.test(t);
+const good = (t) => /21:39[^\n]*9,90/.test(t);
 
 async function version(entry) {
   const c = await connect({ CB_PROFILE_DIR: path.join(TMP, 'prof-bench-v'), CB_HUMAN_WAIT: '0' }, entry);
@@ -40,12 +40,16 @@ function flows(v) {
     },
     'compito (browse_task)': async (c) => c.call('browse_task', { url, params, submit: 'Cerca', read: old ? 'text' : 'cards' }),
   };
-  if (!old && v >= '0.5.5' && process.env.BENCH_NEW !== '0') {
+  if (!old && v.localeCompare('0.5.5', 'en', { numeric: true }) >= 0 && process.env.BENCH_NEW !== '0') {
     f['passi, apertura leggera'] = async (c) => {
       await c.call('browse_open', { url, rows: false });
       // read attende da solo la fine delle richieste: nessun passo wait
       return c.call('browse_do', { steps: steps.filter((s) => !s.wait) });
     };
+  }
+  if (v.localeCompare('0.5.15', 'en', { numeric: true }) >= 0 && process.env.BENCH_NEW !== '0') {
+    f['compito, solo il minimo'] = async (c) =>
+      c.call('browse_task', { url, params, submit: 'Cerca', read: 'cards', sort: 'price', max: 1 });
   }
   return f;
 }
@@ -68,13 +72,15 @@ for (const entry of servers) {
       }
       const stats = (await c.call('browse_stats', {})).text;
       const calls = c.calls.slice(0, -1);
-      res.push({ calls: calls.length, chars: calls.reduce((s, x) => s + x.text.length, 0), ms: calls.reduce((s, x) => s + x.ms, 0), ok: good(last.text) && !last.isError, stats, last: last.text });
+      res.push({ calls: calls.length, chars: calls.reduce((s, x) => s + x.text.length, 0), ms: calls.reduce((s, x) => s + x.ms, 0), ok: good(last.text) && !last.isError && (!name.includes('solo il minimo') || (/schede 1-1 di 6/.test(last.text) && !/29,90|59,90/.test(last.text))), stats, last: last.text });
       await c.close();
     }
     const avg = (k) => res.reduce((s, r) => s + r[k], 0) / res.length;
     out.push(`${name}: ${res.filter((r) => r.ok).length}/${RUNS} corretti · ${avg('calls')} chiamate · ~${Math.round(avg('chars') / 3.6)} token · ${(avg('ms') / 1000).toFixed(2)} s (${res.map((r) => (r.ms / 1000).toFixed(2)).join(' / ')})`);
     if (process.env.BENCH_SHOW) out.push('   ultima risposta:\n   ' + res[0].last.replace(/\n/g, '\n   ').slice(0, 2500), '   stats: ' + res[0].stats.split('\n')[0]);
-    if (!res[0].ok) out.push('   ERRATO:\n   ' + res[0].last.replace(/\n/g, '\n   ').slice(0, 1500));
+    const failed = res.find((r) => !r.ok);
+    if (failed) process.exitCode = 1;
+    if (failed) out.push('   ERRATO:\n   ' + failed.last.replace(/\n/g, '\n   ').slice(0, 1500));
   }
 }
 srv.close();

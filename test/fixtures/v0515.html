@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Prove di lettura</title>
+<main id="root"></main>
+<script>
+const root = document.querySelector('#root');
+const many = (n, fn) => Array.from({length:n}, (_, i) => fn(i+1)).join('');
+function render() {
+switch (location.hash) {
+  case '#table':
+    root.innerHTML = '<table id="small"><tr><th>Nome</th></tr><tr><td>Solo qui</td></tr></table>' +
+      '<table><tr><th>Nome</th><th>Codice</th></tr>' +
+      many(5100, i => '<tr><td>Riga '+i+'</td><td>dato_'+i+'</td></tr>') + '</table>';
+    break;
+  case '#long':
+    root.innerHTML = '<p>' + 'Documento lungo. '.repeat(6000) + '</p><p>Ultimo paragrafo</p>';
+    break;
+  case '#list':
+    root.innerHTML = many(80, i => '<p class="item">Voce '+i+' della lista a prezzo ridotto</p>');
+    break;
+  case '#prices':
+    root.innerHTML = many(301, i => '<article><h3>Prodotto '+i+'</h3><div class="price">'+(i === 301 ? '1,00' : '90,00')+' €</div></article>');
+    break;
+  case '#combo':
+    root.innerHTML = '<div role="listbox"><div role="option" id="wrong">Fiat</div></div>' +
+      '<label for="brand">Marca</label><input id="brand" role="combobox" aria-controls="choices" aria-autocomplete="list">' +
+      '<ul id="choices" role="listbox" hidden><li role="option" id="right">Fiat</li></ul><p id="out"></p>';
+    document.querySelector('#brand').oninput = () => document.querySelector('#choices').hidden = false;
+    for (const id of ['right','wrong']) document.getElementById(id).onclick = () => {
+      document.querySelector('#choices').hidden = true;
+      document.querySelector('#out').textContent = 'Scelta ' + id;
+    };
+    break;
+  case '#replace':
+    root.innerHTML = '<label>Make <select id="make"><option>--</option><option>Fiat</option></select></label>' +
+      '<label for="year">Year</label><select disabled id="year"><option>--</option></select><p id="out"></p>';
+    document.querySelector('#make').onchange = () => setTimeout(() => {
+      document.querySelector('#year').outerHTML='<select id="year"><option>--</option><option>2015</option></select>';
+      document.querySelector('#year').onchange = e => document.querySelector('#out').textContent='Anno scelto '+e.target.value;
+    }, 850);
+    break;
+  case '#cards':
+    root.innerHTML = '<button id="search">Cerca</button><section></section>';
+    document.querySelector('#search').onclick = () => {
+      document.querySelector('section').innerHTML = many(5, i => '<article><h3>Offerta '+i+'</h3><div class="price">'+(60-10*i)+',00 €</div><button>Seleziona</button></article>') +
+        '<p role="alert">Ultimi posti disponibili</p><button>Altri orari</button>';
+    };
+    break;
+  default:
+    root.textContent = location.hash === '#/a' ? 'ALFA' : 'BETA';
+}
+}
+render();
+window.addEventListener('hashchange', render);
+</script>

@@ -62,19 +62,19 @@ const SECRET_KEY = /\b(password|passwd|pwd|passphrase|pin|otp|cvv|cvc|iban|numer
 async function waitOptions(S, page, id, value) {
   for (let k = 0; k < 40; k++) {
     const snap = await S.collect();
-    const it = snap.items.find((i) => i.id === id);
+    const it = S.resolve(snap, id).it;
     if (it && !it.flags.includes('off') && it.gx && it.gx.opts && Math.max(0, ...it.gx.opts.map((o) => optionScore(value, o))) >= 0.6) return { snap, it };
     await page.waitForTimeout(75);
   }
   const snap = await S.collect();
-  return { snap, it: snap.items.find((i) => i.id === id) };
+  return { snap, it: S.resolve(snap, id).it };
 }
 
 /** Suggerimenti visibili di un autocompletamento. Arrivano dalla rete (anche 1-3 s su un motore voli): si attende fino a ~4 s
  *  e, appena compaiono, si rilegge dopo un attimo perche' la lista e' completa solo quando smette di cambiare. */
-async function suggestions(S, page) {
+async function suggestions(S, page, el) {
   const read = async () => {
-    const loc = page.locator(S.PICK_SEL).filter({ visible: true });
+    const loc = ((await S.optionList(el)) || page.locator(S.PICK_SEL)).filter({ visible: true });
     // un solo giro verso il browser invece di count() + innerText() per ogni suggerimento
     const all = await loc.allInnerTexts().catch(() => []);
     const texts = all.slice(0, 30).map((t) => t.replace(/\s+/g, ' ').trim());
@@ -194,25 +194,26 @@ async function fillOne(S, page, snap, st, ctx) {
     case 'sel': {
       let cur = it;
       if (cur.flags.includes('off') || !(cur.gx && cur.gx.opts && cur.gx.opts.some((o) => optionScore(p.value, o) >= 0.6))) ({ it: cur, snap } = await waitOptions(S, page, it.id, p.value));
-      const opts = (cur && cur.gx && cur.gx.opts) || [];
+      if (!cur || cur.role !== 'sel' || cur.frame !== it.frame || cur.s === 'x') return { error: `${it.id}: menu non disponibile` };
+      const opts = cur.gx?.opts || [];
       // menu a scelta multipla: un'opzione per ogni valore dell'elenco
-      if (cur && cur.gx && cur.gx.multi) {
+      if (cur.gx?.multi) {
         const whole = chooseOption(String(p.value), opts);
         const parts = decide(whole, ctx.preset) === 'act' ? [String(p.value)] : splitList(p.value);
         const chosen = [];
         for (const part of parts) {
           const r = chooseOption(part, opts);
-          if (decide(r, ctx.preset) !== 'act') return { ask: `? "${p.key}": "${part}" in ${it.id} "${it.name}": ${r.probs.slice(0, 3).map((x) => (x.key === null ? `nessuna ${pct(x.p)}` : `"${x.data}" ${pct(x.p)}`)).join(' · ')}` };
+          if (decide(r, ctx.preset) !== 'act') return { ask: `? "${p.key}": "${part}" in ${cur.id} "${it.name}": ${r.probs.slice(0, 3).map((x) => (x.key === null ? `nessuna ${pct(x.p)}` : `"${x.data}" ${pct(x.p)}`)).join(' · ')}` };
           chosen.push(opts[r.choice]);
         }
-        await S.step('select', { select: it.id, option: chosen }, snap, page);
-        return { ok: true, id: it.id, note: chosen.map(fold).join('|') !== parts.map(fold).join('|') ? `"${p.key}" → ${it.id} ="${chosen.join(', ')}"` : '' };
+        await S.step('select', { select: cur.id, option: chosen }, snap, page);
+        return { ok: true, id: cur.id, note: chosen.map(fold).join('|') !== parts.map(fold).join('|') ? `"${p.key}" → ${cur.id} ="${chosen.join(', ')}"` : '' };
       }
       const r = chooseOption(String(p.value), opts);
-      if (decide(r, ctx.preset) !== 'act') return { ask: `? "${p.key}"=${shown} in ${it.id} "${it.name}": ${r.probs.slice(0, 3).map((x) => (x.key === null ? `nessuna ${pct(x.p)}` : `"${x.data}" ${pct(x.p)}`)).join(' · ')}` };
-      await S.step('select', { select: it.id, option: opts[r.choice] }, snap, page);
+      if (decide(r, ctx.preset) !== 'act') return { ask: `? "${p.key}"=${shown} in ${cur.id} "${it.name}": ${r.probs.slice(0, 3).map((x) => (x.key === null ? `nessuna ${pct(x.p)}` : `"${x.data}" ${pct(x.p)}`)).join(' · ')}` };
+      await S.step('select', { select: cur.id, option: opts[r.choice] }, snap, page);
       const chosen = opts[r.choice];
-      return { ok: true, id: it.id, note: fold(chosen) !== fold(p.value) ? `"${p.key}" → ${it.id} "${it.name}" ="${chosen}"${r.confidence < 0.97 ? ' ' + pct(r.confidence) : ''}` : '' };
+      return { ok: true, id: cur.id, note: fold(chosen) !== fold(p.value) ? `"${p.key}" → ${cur.id} "${it.name}" ="${chosen}"${r.confidence < 0.97 ? ' ' + pct(r.confidence) : ''}` : '' };
     }
     case 'combo': {
       const parts = it.gx && it.gx.multi ? splitList(p.value) : [];
@@ -239,7 +240,7 @@ async function fillOne(S, page, snap, st, ctx) {
         return { ok: true, id: it.id, note: '' };
       }
       await S.step('type', { type: it.id, text: String(p.value) }, snap, page);
-      const sug = await suggestions(S, page);
+      const sug = await suggestions(S, page, S.lastFill?.page === page ? S.lastFill.el : null);
       // un popup lasciato aperto nasconde gli altri campi: lo si chiude (Esc) quando non si sceglie nulla
       const closePopup = () => page.keyboard.press('Escape').catch(() => {});
       if (!sug.texts.length) {
@@ -329,6 +330,7 @@ async function fillOne(S, page, snap, st, ctx) {
 }
 
 export async function runTask(S, a) {
+  const deadline = Date.now() + 90000;
   const preset = PRESETS[a.confidence] || PRESETS.balanced;
   const ctx = { preset, allowIrrev: a.confirm === true };
   let page = await S.ensure();
@@ -340,7 +342,7 @@ export async function runTask(S, a) {
     try {
       const k = (v) => {
         const z = new URL(v);
-        return z.origin + z.pathname.replace(/\/+$/, '') + z.search;
+        return z.origin + z.pathname.replace(/\/+$/, '') + z.search + z.hash;
       };
       return k(x) === k(y);
     } catch {
@@ -351,7 +353,7 @@ export async function runTask(S, a) {
     notes.push('pagina gia\' aperta: non ricaricata, i campi gia\' compilati restano');
   } else if (a.url) {
     const u = S.checkUrl(a.url);
-    await page.goto(u, { waitUntil: 'domcontentloaded', timeout: 30000 });
+    ({ page } = await S.navTo(page, u));
     await S.settle(page, 8000, 250, 300);
     const g = await S.humanGate(page);
     page = g.page;
@@ -361,13 +363,13 @@ export async function runTask(S, a) {
     if (ck) notes.push(`cookie rifiutati (${ck})`);
   }
   if (a.before && a.before.length) {
-    const r = await S.run(a.before, { view: 'none' });
-    const m = r.match(/^ok (\d+)\/(\d+)/);
-    if (!m || m[1] !== m[2]) return 'compito interrotto nei passi iniziali:\n' + r;
+    const outcome = {};
+    const r = await S.run(a.before, { view: 'none', deadline, outcome });
+    if (outcome.stopped) return (S.cfg.readEnglish?'Initial steps interrupted:\n':'compito interrotto nei passi iniziali:\n') + r;
     notes.push(...r.split('\n').slice(1).filter(Boolean));
   }
   page = S.page;
-  if (page.url() !== 'about:blank' && !S.allowedUrl(page.url())) throw new Error(`${new URL(page.url()).hostname} e' fuori dai domini consentiti`);
+  if (page.url() !== 'about:blank' && !S.allowedUrl(page.url())) throw new Error(S.cfg.readEnglish ? `${new URL(page.url()).hostname} is outside the allowed domains` : `${new URL(page.url()).hostname} e' fuori dai domini consentiti`);
   let snap = await S.collect();
   if (a.url || a.before || !S.last || S.last.page !== page) S.remember(snap);
   const startUrl = page.url();
@@ -502,12 +504,13 @@ export async function runTask(S, a) {
   if (params.length) head.push(`parametri: ${ok}/${params.length} impostati${asks.length ? `, ${asks.length} da chiarire` : ''}${errors.length ? `, ${errors.length} errori` : ''}`);
 
   // ---- valuta: campi obbligatori vuoti e non validi ----
-  snap = await S.collect();
+  if (params.length) snap = await S.collect();
   const emptySel = (i) => i.role === 'sel' && (!i.value || /^(seleziona|scegli|select|choose|choisir|elegir|auswahl|--)/.test(fold(i.value)));
   const missing = snap.items.filter((i) => i.flags.includes('req') && !i.flags.includes('off') && ((/^(text|area|num|date|combo|edit)$/.test(i.role) && !i.value) || emptySel(i) || (i.role === 'chk' && i.checked === false)));
   const groupsReq = new Set();
 
   // ---- invio (gated) ----
+  let submitted = !a.submit;
   if (a.submit) {
     const targets = a.submit === true ? [true] : [].concat(a.submit);
     let blocked = '';
@@ -547,13 +550,14 @@ export async function runTask(S, a) {
           break;
         }
         if (r && r.note) notes.push(r.note);
-        if (S.newPages.length) for (const n of await S.adoptNewPages('click', page, t0c)) notes.push(n);
+        if (S.newPages.length || S.pendingOpen.size) for (const n of await S.adoptNewPages('click', page, t0c)) notes.push(n);
         page = S.page;
       } catch (e) {
         blocked = `invio ${it.id}: ${firstLine(e)}`;
         break;
       }
     }
+    submitted = !blocked;
     if (blocked) head.push(blocked);
     else head.push(`inviato: ${targets.map((t) => (t === true ? 'modulo' : typeof t === 'string' ? `"${t}"` : 'ok')).join(' → ')}`);
   } else if (missing.length && params.length) {
@@ -562,7 +566,7 @@ export async function runTask(S, a) {
   void groupsReq;
 
   // ---- verifica dell'esito (domanda "noul" deterministica) ----
-  if (a.expect) {
+  if (submitted && a.expect) {
     const found = await page
       .getByText(String(a.expect))
       .filter({ visible: true })
@@ -575,7 +579,7 @@ export async function runTask(S, a) {
 
   // ---- estrazione tipizzata (scelta con confidenza; conti nel codice) ----
   const extracted = [];
-  if (a.extract && Object.keys(a.extract).length) {
+  if (submitted && a.extract && Object.keys(a.extract).length) {
     let pg = { pairs: [], lines: [], tables: [] };
     try {
       pg = JSON.parse(await page.mainFrame().evaluate(P.pairsInPage, {}));
@@ -588,7 +592,8 @@ export async function runTask(S, a) {
     }
   }
   let readText = '';
-  if (a.read) {
+  const groups = [];
+  if (submitted && a.read) {
     try {
       const mode = ['table', 'cards'].includes(a.read) ? a.read : 'text';
       // dopo un invio che porta su un'altra pagina (anche di un altro dominio) i risultati arrivano a ondate: prima
@@ -597,14 +602,14 @@ export async function runTask(S, a) {
       if (a.submit && moved) await S.settle(S.page, 15000, 500, 800);
       for (let k = 0; ; k++) {
         try {
-          readText = await S.read({ mode });
+          readText = await S.read({ mode, sort: a.sort, filter: a.filter, max: a.max, maxPrice: a.maxPrice, selector: a.selector }, groups);
           break;
         } catch (e) {
-          if (mode === 'text' || !moved || k >= 8 || !/nessun gruppo|tabella non trovata|nessun elemento/i.test(String(e.message))) throw e;
+          if (mode === 'text' || !moved || k >= 8 || !/nessun gruppo|tabella non trovata|nessun elemento|no repeated cards|no table found|no (?:matching )?element/i.test(String(e.message))) throw e;
           await new Promise((r) => setTimeout(r, 1000));
         }
       }
-      notes.push({ table: 'tabella:\n', cards: 'schede:\n', text: 'testo:\n' }[mode] + readText);
+      notes.push((S.cfg.readEnglish ? { table: 'table:\n', cards: '', text: 'text:\n' } : { table: 'tabella:\n', cards: '', text: 'testo:\n' })[mode] + readText);
     } catch (e) {
       notes.push('lettura: ' + firstLine(e));
     }
@@ -618,7 +623,7 @@ export async function runTask(S, a) {
   let body = '';
   const view = a.view || 'auto';
   const navigated = page.url() !== startUrl || S.last.page !== page;
-  const cover = view === 'auto' ? readCover(readText) : null;
+  const cover = view === 'auto' ? readCover(readText, groups) : null;
   if (cover && (navigated || after.modal !== startModal)) {
     // l'esito e' gia' nella lettura: della pagina bastano intestazione e conteggi
     body = (navigated ? 'pagina cambiata\n' : '') + renderView(after, { url: page.url(), tabs: S.tabs(), rows: false, fullUrl: navigated });
@@ -638,7 +643,7 @@ export async function runTask(S, a) {
       // Claude non ha ancora visto la pagina: riepilogo minimo (avvisi, pulsanti dei moduli; con la lettura bastano gli avvisi)
       const btns = cover ? [] : after.items.filter((i) => i.role === 'btn' && i.inForm && !(after.regions[i.reg] && after.regions[i.reg].low));
       body = [`${shortUrl(page.url())} | ${after.meta ? after.meta.title : ''}`, ...after.alerts.map((x) => '! ' + x), ...fresh.map((t) => '» ' + t), btns.length ? 'pulsanti: ' + btns.map((b) => `${b.id} "${b.name}"${b.s ? ' !' + b.s : ''}`).join(' · ') : ''].filter(Boolean).join('\n');
-    } else body = renderDiff(S.last.prev, after, { url: page.url(), tabs: S.tabs(), touched, fresh, skip: cover && cover.skip }) || renderView(after, { url: page.url(), tabs: S.tabs(), max: S.cfg.maxItems, rows: !cover });
+    } else body = renderDiff(S.last.prev, after, { url: page.url(), tabs: S.tabs(), touched, fresh, skip: cover?.skip, grouped: cover?.grouped }) || renderView(after, { url: page.url(), tabs: S.tabs(), max: S.cfg.maxItems, rows: !cover });
   }
   S.remember(after);
   const lines = [...head, ...errors, ...asks];

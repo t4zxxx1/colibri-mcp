@@ -1,3 +1,12 @@
+> [!WARNING]
+> **Beta della 0.6.0.** Questo ramo è un'anteprima da provare. La versione stabile su npm è ancora la 0.5.14. I benchmark di questa pagina sono stati misurati su versioni precedenti, non sulla 0.6.0.
+>
+> Limiti noti:
+> - Una riga che si aggiunge a un elenco già pieno, circa mezzo secondo o più dopo che la pagina si è fermata, può non essere letta, senza avviso.
+> - Sulle pagine che vietano il riuso (`no-store`), un valore chiesto con un POST in ritardo può mancare quando la pagina si rilegge dall'indirizzo. La risposta lo dice: ometti `url` per leggere la scheda aperta.
+> - Una pagina bloccata in uno script senza fine rende inutilizzabile la sua scheda finché non riavvii Colibri.
+> - Più affidabile non vuol dire più veloce: una chiamata tipica può durare un po' più che nella 0.5.33, perché aspetta i dati che arrivano tardi.
+
 <div align="center" id="top">
 
 <img src="docs/assets/hero.svg" alt="Colibri MCP — il browser colibrì per agenti AI" width="100%"/>
@@ -5,8 +14,8 @@
 <h3>🐦 Il browser colibrì per agenti AI — piccolo, veloce, preciso.</h3>
 
 <p><b>Il tuo agente legge le pagine web come poche centinaia di token di testo, non come screenshot o alberi di accessibilità da 5.000 token.</b><br/>
-Stesso compito, misurato: <b>83× meno token</b> degli screenshot · <b>11× meno</b> di Playwright MCP · <b>2× meno</b> di Playwright CLI.<br/>
-Con un modello vero, su 25 compiti in siti reali: <b>dal 68 al 74% più economico</b> di Playwright CLI, con almeno le stesse prove riuscite fuori dai login, che Colibri lascia a te.</p>
+Nel <a href="docs/benchmark.md">benchmark storico</a> della 0.5.12, <b>83× meno token</b> degli screenshot · <b>11× meno</b> di Playwright MCP · <b>2× meno</b> di Playwright CLI.<br/>
+Con la 0.5.14 su <a href="docs/real-model.md">25 compiti su siti reali</a>, <b>dal 68 al 74% più economico</b> di Playwright CLI, con almeno le stesse prove riuscite fuori dai login, che Colibri lascia a te.</p>
 
 <p>
 <a href="https://www.npmjs.com/package/@t4zxxx1/colibri-mcp"><img alt="npm" src="https://img.shields.io/npm/v/@t4zxxx1/colibri-mcp?style=for-the-badge&logo=npm&color=cb3837&labelColor=0d1117"/></a>
@@ -59,7 +68,7 @@ Gli agenti che navigano consumano token nel modo più costoso possibile: uno **s
 - 🧠 **Compila i moduli da solo.** Passi i dati con le etichette dell'utente (`"P.IVA": "…"`, `"data inizio": "03/11/2026"`); un motore locale calibrato li abbina ai campi — **98,6%** di accuratezza su 419 casi, senza chiave API
 - 🔌 **Funziona ovunque.** Claude Code, Claude Desktop, Codex, Copilot (CLI e VS Code), Gemini CLI, Cursor, Cline, Windsurf — qualsiasi client MCP, senza bisogno di un terminale
 - 🛡️ **Sicuro per impostazione.** Invio / pagamento / eliminazione aspettano il tuo ok (`!c`); password, carte e OTP non vengono **mai** scritti dall'AI (`!x`)
-- 🏠 **100% locale.** Il tuo Chrome, il tuo profilo, i tuoi accessi. Può anche collegarsi al Chrome che hai già aperto. Niente passa da server di terzi
+- 🏠 **Gira sul tuo computer.** Il tuo Chrome, il tuo profilo, i tuoi accessi. Può anche collegarsi al Chrome che hai già aperto. Nessun server di Colibri in mezzo: le pagine arrivano direttamente dai siti e `browse_search` interroga un motore di ricerca pubblico (DuckDuckGo, Bing di riserva)
 
 <div align="center">
 <img src="docs/assets/terminal.svg" alt="Demo di browse_task: 21 etichette dell'utente abbinate a 21 campi senza leggere la pagina" width="100%"/>
@@ -389,10 +398,119 @@ Le descrizioni dei tool sono in inglese telegrafico per il modello; l'output del
 | `browse_search` | Ricerca web senza CAPTCHA: una riga per risultato `titolo \| url \| estratto`, niente annunci (DuckDuckGo, Bing di riserva) |
 | `browse_view` | Righe della pagina corrente, con filtri, paginazione e riferimenti per le aree cliccabili senza etichetta |
 | `browse_do` | Fino a 40 passi in ordine, risponde solo con le differenze; se un passo fallisce, è bloccato o trova un CAPTCHA, `resume:true` riprende i passi rimasti; `script` locale facoltativo per cicli, filtri e somme esatte |
-| `browse_read` | Legge senza agire: `text`, `table`, `cards` (una riga per risultato, prezzi separati), `fields`, `find`, `pdf` — anche su altre pagine in schede in background |
+| `browse_read` | Legge: `text`, `table`, `cards` (una riga per risultato, prezzi separati), `fields`, `find`, `pdf` — anche su altre pagine in schede in background; `js` esegue codice di estrazione su una copia della pagina; nel browser di Colibri `click` (pagine, schede, pulsanti "altro") e `scroll` agiscono sulla scheda aperta |
 | `browse_task` | Compito guidato: dati per etichetta umana, `submit`, `expect`, `extract` tipizzato — una ricerca o un modulo intero in una chiamata |
 | `browse_screenshot` | JPEG ridotto (~900 token) della finestra, di un elemento o di una regione — solo quando il testo non basta |
 | `browse_stats` | Token usati nella sessione rispetto agli screenshot |
+
+### Una ricerca, un solo risultato
+
+Con la 0.5.15 puoi chiedere a `browse_task` il prezzo più basso fra le offerte caricate in pagina. Esempio sulla pagina di prova `orari.html`, già aperta.
+
+```json
+{
+  "params": {"da":"Wien Hbf", "a":"Salzburg Hbf", "data di andata":"12/11/2026", "ora":"18:00"},
+  "submit": "Cerca",
+  "read": "cards",
+  "sort": "price",
+  "max": 1
+}
+```
+
+Puoi aggiungere `url` per partire da una pagina nuova. Con `read:"cards"`, `filter` e `maxPrice` restringono i risultati prima dell'ordinamento. `selector` limita la lettura agli elementi indicati. Con `text`, `max` misura i caratteri. Con `table` e `cards` conta le righe.
+
+In `browse_read` e nei passi di lettura di `browse_do`, `offset` parte da zero. Conta i caratteri per il testo libero e le righe per il testo filtrato, le tabelle e le schede. Le letture con `url` distinguono anche le viste che cambiano dopo `#`. Usa `fresh:true` per ricaricare e invalidare le altre letture dello stesso URL.
+
+**Riuso del documento nella 0.5.28**
+
+In modalità launch una lettura per URL può riusare la pagina appena aperta, anche sull'indirizzo finale di una ricerca GET riuscita sullo stesso sito. Il riuso si estende alle ricerche nel testo e alle schede prodotto. Le letture per URL conservano i link. Ometti l'URL per ottenere riferimenti interattivi sulla scheda corrente. I nuovi percorsi ricontrollano il documento e non salvano il contenuto nella cache condivisa. Cambi di URL, pagina, campi o scheda disattivano il riuso. Per ricaricare il risultato di una ricerca che ha cambiato indirizzo usa `fresh:true`. Resta invariato il comportamento dei filtri applicati senza navigazione. `browse_stats` separa le letture dalla scheda dai risultati in cache.
+
+**Moduli nella 0.5.27**
+
+- Nei campi associati a un datalist nativo, `value` indica il testo corrente e `suggestions` elenca le proposte della pagina. Se l’etichetta è diversa dal valore, compaiono entrambi. Per continuare una lista lunga usa `{"mode":"describe","ref":"e8","offset":8}` con il riferimento e l’offset indicati nella risposta. Puoi leggere l’elenco senza digitare, premere Invio o fare screenshot.
+- Con la conferma delle azioni sensibili attiva, Colibri sopprime l’invio implicito con Invio quando il modulo non è riconosciuto come ricerca. Il solo segnaposto non autorizza la trasmissione. Dopo il consenso dell’utente, ripeti solo l’azione prevista con `confirm:true`. Un tasto può comunque attivare script personalizzati del sito. Per la sola ispezione usa gli strumenti di lettura ed evita azioni sul campo.
+
+**Lettura e attese nella 0.5.26**
+
+- Per continuare una ricerca `find`, ripeti la stessa richiesta con l’`offset` indicato. L’indice parte da zero. Se il documento cambia, possono cambiare anche le posizioni. Il limite predefinito è 20 risultati o sei link locali con `links:true`. L’offset funziona anche nei passi `find`.
+- Dopo un’azione osservata su una pagina compatibile, l’attesa implicita `waitFor` distingue le parole latine intere e scarta i link di navigazione già visibili. Usa `exact:false` per cercare una parte del testo, `exact:true` per il testo esatto o `role:"button"` per un pulsante abilitato con il nome richiesto. Se il prossimo controllo è ignoto, prova `wait:"change"`.
+- Titolo e badge possono apparire separati nelle schede e nei link. Per evitare ambiguità fra varianti usa il riferimento per il clic. Sul dettaglio di un prodotto prova `{"mode":"fields","query":"title,price,availability"}`. Il testo può mostrare prima i dati del prodotto. Seleziona `body` per l’ordine originale della pagina.
+- La lettura testuale di una tabella selezionata può conservare i confini delle celle e i gruppi. Usa `mode:"table"` per righe, conteggi e filtri. Su piccoli documenti stabili in background, dopo `fields` è possibile riusare il testo. Usa `fresh:true` per aggiornare i dati.
+- `browse_stats` mostra letture interne, risposte dalla cache URL e caricamenti di pagine in background. Le richieste HTTP includono anche altre risorse e richiedono una misura a parte.
+
+**Lettura e stato delle azioni nella 0.5.25**
+
+- Con un browser avviato da Colibri, dopo un’azione lo stato dei pulsanti e dei messaggi può restare disponibile per 15 secondi anche fra due chiamate. `wait:"change"` lo usa una volta sola. Verifica che il cambiamento sia pertinente. Se `waitFor` non trova il nome richiesto, il piano si ferma. Un colore comparso in ritardo può essere segnalato nella vista successiva.
+- `{"mode":"find","query":"alpha|beta","links":true}` dà priorità a un massimo di sei destinazioni locali visibili. Anche gli a capo separano i termini. I percorsi si riferiscono all’origine della pagina. Nessun link viene aperto automaticamente. La ricerca con `site` applica il limite dopo aver filtrato un gruppo più ampio di risultati. Verifica gli estratti alla fonte.
+- Le sezioni di testo riconoscono anche le ancore con nome che precedono una definizione. `{"mode":"table","section":"Risultati","summary":true}` richiede una sola intestazione corrispondente e una sola tabella nel relativo intervallo. Se ce ne sono più di una, usa il numero esplicito. Un selettore CSS con `:has()` senza risultati segnala l’eventuale pagina successiva. Controlla se l’hai già visitata.
+- In modalità launch puoi attivare `CB_READ_BATCH=1` per leggere da uno a cinque link distinti e visibili nella pagina attiva, sulla stessa origine. Prova `{"urls":["/item/1","/item/2"],"selector":".breadcrumb","max":600}`. Il limite si applica per documento fino a 1500 caratteri. Si legge in sequenza il solo HTML statico, senza CSS esterni o script. Reindirizzamenti, rifiuti e verifiche interrompono la sequenza. Sono esclusi parametri e frammenti. Usalo soltanto su pagine pubbliche in lettura. Verifica fonti e righe mancanti. Per contenuti dinamici usa la lettura ordinaria.
+
+**Risposte alle azioni e riepiloghi nella 0.5.24**
+
+- Se il nome del pulsante successivo è ignoto, prova `browse_do` con `{"steps":[{"click":"Start"},{"wait":"change","timeout":8000}]}`. Colibri confronta i controlli visibili e abilitati e i messaggi di stato prima e dopo l’azione. Attende 5 secondi per impostazione predefinita e al massimo 15. Verifica il testo perché un aggiornamento può dipendere da un’altra causa. Usa `waitFor` per un obiettivo noto.
+- Un clic o un tasto può segnalare fino a tre nuovi colori di sfondo sulla stessa pagina. Il rilevamento riguarda blocchi vuoti semplici nel documento principale. Per verificare un elemento specifico usa `browse_read` con `{"mode":"style","selector":"#box0"}`.
+- `{"mode":"table","selector":"@2","summary":true}` restituisce conteggio delle righe di dati, intestazione, prima e ultima riga di una singola tabella senza filtri. Il conteggio riguarda le righe caricate nel DOM. Il riepilogo con selettore CSS omette l’indice globale. Usa `@0` per la numerazione della pagina. Ometti `summary` per leggere le altre righe.
+- Con `@*` senza chiavi ottieni l’indice. Una ricerca per chiavi con URL può memorizzare le piccole tabelle numerate e l’indice per letture successive. In modalità `launch`, ripetere l’URL esatto dopo un’interazione conserva lo stato della scheda. `CB_READ_LANG=en` copre anche titoli degli strumenti, viste e messaggi comuni delle azioni. Alcune diagnostiche restano in italiano.
+
+**Pagine dinamiche e ricerche esatte nella 0.5.23**
+
+- Dopo `browse_open` usa `browse_read {"mode":"progress"}` per leggere fino a 32 barre visibili native o ARIA nella scheda attiva. Restituisce etichette, percentuali e stato. Con `timeout:0` la lettura è immediata. Il limite predefinito e massimo è 15000 ms. Se non ci sono barre la risposta è immediata. Controlla il messaggio effettivo prima di considerare conclusa l’operazione. In modalità launch, se Colibri osserva una barra nel documento principale, le letture con lo stesso URL usano la scheda corrente anche con `fresh:true`. Per ricaricare il sito usa `browse_open`.
+- In `browse_do` usa `{"waitFor":"Avanti","role":"button","timeout":5000}` per attendere un controllo visibile e abilitato con quel nome accessibile esatto. Per il testo semplice usa `exact:true`. Senza queste opzioni resta il confronto parziale.
+- `browse_read {"mode":"table","selector":"@*","filter":"nord|sud","column":1}` cerca valori interi di cella nelle tabelle visibili nell’ordine delle chiavi. Mantiene corrispondenze multiple, numero della tabella, intestazione e chiavi mancanti. Il confronto ignora maiuscole e spazi ripetuti. Le colonne partono da 1.
+- `browse_read {"mode":"style","selector":".badge"}` legge i colori calcolati di testo e sfondo per un massimo di 20 elementi visibili. Trasparenze, sovrapposizioni e immagini possono richiedere uno screenshot. I campi disabilitati riportano il segnaposto quando disponibile. Le due nuove modalità funzionano anche nei passi di lettura.
+- Con `CB_LIGHT_READ=1` le letture private in background nel browser avviato da Colibri escludono alcuni suffissi di immagini, contenuti multimediali e font. Dalla 0.5.25 si conserva la cache HTTP delle altre risorse. L’estensione può essere fuorviante e il layout può cambiare. Per attività visive lasciala spenta. Per caricare tutte le risorse apri la pagina o richiedi una lettura fresca in background.
+
+**Stato della scheda e paginazione nella 0.5.22**
+
+In modalità `cards`, `offset` continua a scorrere solo le schede già caricate. Quando trova un collegamento riconoscibile alla pagina successiva della stessa origine, Colibri lo indica con `next page` e un percorso relativo all’origine. Con `links:false` segnala solo la disponibilità. Il passaggio alla pagina successiva richiede un’altra azione. L’assenza del suggerimento non dimostra che il catalogo sia completo.
+
+Dopo una ricerca o un’interazione usa `browse_read` senza URL: la lettura vede la scheda con i suoi filtri e il suo avanzamento. Dalla 0.5.34, se ripeti l’URL della scheda, la lettura usa la scheda solo quando la sua pagina è riutilizzabile (risposta pubblica e anonima, vedi sotto) e `fresh` non è indicato; altrimenti, quindi per ogni pagina `no-store` e per ogni lettura con `fresh:true`, Colibri scarica il documento dal suo indirizzo in background, lascia la scheda com’è e, dopo azioni sulla scheda, apre la risposta con una nota che dice che filtri e azioni della scheda non sono inclusi. La nota arriva come campo `note` nei record (`fields`) e come riga dopo l’intestazione con `js`. `describe`, `progress` e `style` con l’URL della scheda descrivono la scheda (con `fresh:true`, `describe` scarica di nuovo l’indirizzo come per un’altra pagina; `progress` e `style` ignorano `fresh`). Usa `browse_open` per ricaricare il sito nella scheda. Un URL diverso, compreso un altro frammento, continua a usare una lettura in background. Per uno screenshot apri prima la pagina con `browse_open`.
+
+**Letture successive ed elenchi nella 0.5.21**
+
+In modalità launch, le letture per URL possono riutilizzare il testo principale e quello per `find` dello stesso documento. Anche una richiesta di schede o tabelle assenti può lasciare disponibile il testo. Con `selector:"@0"` in modalità tabella, gli indici piccoli conservano anche i dati delle singole tabelle. Usa `fresh:true` quando serve un aggiornamento dal sito.
+
+In modalità testo, `query` può individuare un titolo visibile univoco. Se non c’è corrispondenza esatta normalizzata di almeno quattro caratteri, ricevi il testo principale. Per imporre una sezione usa `section`. Per cercare nelle righe usa `filter`.
+
+Per un elenco a caricamento progressivo prova `browse_do` con `{"steps":[{"scroll":"all"}],"view":"none"}`. Lo scorrimento può attivare i pulsanti che caricano altre voci. Il conteggio stima gli elementi ripetuti nel DOM, incluse eventuali ripetizioni. Verifica gli elenchi virtualizzati, che possono rimuovere le righe già viste. Se il sito richiede una verifica o segnala un limite, interrompi il lavoro.
+
+**Documenti lunghi e tabelle nella 0.5.20**
+
+```json
+{"section":"@0"}
+{"section":"Configurazione","max":1800}
+{"section":"#impostazioni","offset":1800}
+{"mode":"table","selector":"@0"}
+{"mode":"table","selector":"@2","column":3,"filter":"attivo","max":5}
+```
+
+Con `browse_read` una sezione si legge dal titolo fino al successivo titolo di pari livello o superiore. Puoi passare il titolo, un ID o l'indice `@N`. Usa `section:"@0"` per l'elenco dei titoli visibili. Se un selettore per ID punta a un titolo o alla sua ancora, la lettura include la sezione. L'indice breve dei termini è solo un aiuto. Per il testo completo segui `offset`. I numeri possono cambiare dopo una navigazione. Con `url` ripeti l'indirizzo nelle letture successive.
+
+Con `js`, `text("css")` legge ciò che la pagina mostra. Se un selettore trova solo testo nascosto, Colibri controlla una volta quella pagina nella forma renderizzata, perché uno script o un foglio di stile può mostrare il testo dopo il caricamento. Un testo che compare entro 3 secondi viene letto. Il testo che resta nascosto (una scheda o un `<details>` chiusi, un prezzo vecchio) vale `""`, e una riga `[hidden: …]` dopo i dati nomina il selettore senza mostrare il testo: aprilo con `click`, oppure leggilo di proposito con `text($("css"))`. `[not verified: …]` significa che il controllo non è riuscito: il valore vuoto è sconosciuto, non assente. `attr()`, `table()` e `text(elemento)` leggono l'elemento che ricevono, nascosto o no.
+
+Nelle tabelle, `column` limita il filtro per sottostringa alla colonna indicata, contando da 1. Per esempio, “attivo” trova anche “inattivo”. L'indice mostra prima le tabelle visibili, poi quelle nei pannelli inattivi con la dicitura `[hidden]`. Le tabelle con gruppi alternati riportano il gruppo nella prima colonna. Il testo distingue le celle con barre verticali. Usa la modalità tabella per ottenere TSV.
+
+Una pagina con script, poco testo e un contenitore vuoto può richiedere fino a circa 11,5 secondi di attesa iniziale. In modalità `launch` senza interfaccia, le letture di sfondo della stessa origine possono riutilizzare una scheda dedicata svuotata fra le navigazioni. `CB_REUSE_TAB=0` disabilita il riuso. `fresh:true` esclude la cache dei risultati e la scheda riutilizzata per quella richiesta. Rimangono valide le regole HTTP di Chrome. `CB_READ_LANG=en` abilita i messaggi inglesi principali per testo, tabelle e ricerca. Gli altri messaggi possono restare in italiano.
+
+**Novità della 0.5.19**. Nelle tabelle, `max`, `offset` e il totale contano le righe di dati. Colibri ripete le intestazioni riconosciute su ogni pagina. Per leggere le righe da 26 a 50 usa `{"mode":"table","offset":25,"max":25}`. Aggiorna gli offset degli script che contavano anche l'intestazione.
+
+Su pagine con più tabelle, `{"mode":"table","selector":"@0"}` elenca prima le tabelle visibili in ordine di documento. Usa `"@2"` come selettore per scegliere la seconda oppure passa un selettore CSS. Se ometti il selettore, Colibri considera anche il filtro e dà meno peso alle tabelle di navigazione. Con letture in background ripeti `url` a ogni chiamata.
+
+Con `mode:"cards"`, se restano al massimo 40 schede vengono mostrate tutte. Altrimenti la pagina predefinita contiene 20 schede e l'offset per continuare. Puoi sempre impostare `max`. Per estrarre titoli, valutazioni e prezzi senza gli URL usa `links:false`. Colibri recupera i titoli abbreviati da attributi coerenti con il testo visibile.
+
+Se hai già aperto la pagina, ometti `url` per leggere la scheda corrente. Dalla 0.5.16 le letture simultanee dello stesso URL e selettore possono condividere il caricamento anche con filtri diversi. In modalità `launch`, per 30 secondi dopo `browse_open`, testo e tabelle possono provenire direttamente dalla pagina appena aperta se è rimasta invariata. Le letture con `fresh:true` forzano un nuovo caricamento.
+
+Dalla 0.5.17 puoi chiedere prima `{"mode":"cards","sort":"price","max":1}` e poi `{"mode":"cards","sort":"-price","max":1}` sulla stessa pagina. In modalità `launch`, se il documento rimane invariato, Colibri può riusare fino a 500 schede per due secondi. Sulla pagina corrente `fresh:true` forza una nuova lettura del DOM. Se i prezzi sono in valute diverse, restringi il filtro a una sola valuta prima di ordinarli o usare `maxPrice`.
+
+Quando il testo termina con `offset:300/1200`, passa `offset:300` per proseguire. Il secondo numero indica i caratteri totali. Negli elenchi `offset` indica la prossima riga.
+
+Dalla 0.5.18, in modalità `launch`, le chiamate simultanee a `browse_read` con lo stesso URL possono condividere il caricamento anche quando chiedono selettori diversi, tabelle o ricerche `find`. Le risposte restano indipendenti. Una richiesta con `fresh:true` avvia un nuovo caricamento.
+
+Su righe molto lunghe, `filter` e `find` restituiscono il contesto della prima corrispondenza. Per i menu, `describe` riassume le sequenze regolari, per esempio `00:00…23:45 ogni 15 min`. Se vengono mostrate solo le prime 150 opzioni indica anche il totale.
+
+Il server conserva in memoria per un massimo di 10 minuti il testo delle letture via URL solo se la risposta della pagina era pubblica e anonima (dalla 0.5.34): `Cache-Control: no-store`, `private`, `no-cache` o `max-age=0`, un cookie o un'intestazione di autorizzazione, un `max-age` più breve o un cambio d'identità (accesso, uscita, riavvio del browser) vogliono dire una nuova lettura, in tutte le modalità. `fresh:true` scarta tutte le copie dell'indirizzo e carica il documento saltando la cache HTTP del browser. Il testo è conservato intero fino a 524.288 caratteri con i limiti predefiniti. Oltre questa soglia filtra nel browser e conserva la porzione richiesta. Il limite complessivo per testo, righe e descrizioni delle schede è di 8.388.608 caratteri. Le risposte rispettano comunque `max`.
+
+Per una lista infinita, usa un passo `{"scroll":"all"}`. Se ricevi «elenco parziale», continua nella stessa scheda. Se il messaggio indica passi salvati, `{"steps":[],"resume":true}` riprova lo scorrimento e riprende la sequenza.
 
 <details>
 <summary><b>Riferimento completo</b> — tutte le opzioni di ogni tool</summary>
@@ -403,7 +521,7 @@ Le descrizioni dei tool sono in inglese telegrafico per il modello; l'output del
 | `browse_search` | Una riga per risultato `n. titolo \| url \| estratto`, link reali, niente annunci. Prima DuckDuckGo, Bing di riserva in automatico se compare una verifica. Gira in una scheda in background (più ricerche in parallelo); `site:"idealo.it"` limita a un sito |
 | `browse_view` | Righe della pagina corrente, con `filter` (alias `match`), `scope:"all"` e paginazione. `scope:"areas"` dà un ref alle aree cliccabili senza etichetta (icone, canvas, zone "trascina qui"). I link generici ripetuti nelle card ("Leggi tutto", "Dettagli") ricevono il titolo della card come contesto: `@"Titolo della card": e12 link "Leggi tutto"` |
 | `browse_do` | Fino a 40 passi in ordine; restituisce solo le differenze. Se si ferma (errore, azione `!c` in attesa di conferma, verifica da risolvere) i passi non ancora eseguiti restano salvati per 10 minuti: `{"steps":[<passo corretto o confermato>], "resume":true}` esegue quel passo e poi quelli salvati, senza che l'agente rimandi tutto il piano. Dopo ogni passo aspetta che il DOM e le richieste avviate dal passo si fermino (niente `wait` a mano nei moduli delle SPA). `script` facoltativo: un corpo JS asincrono che gira **in locale** dopo i passi in una sandbox `node:vm` e restituisce solo il risultato — cicli (paginazione), `.filter()/.map()`, somme esatte: `{"steps":[], "script":"const t = await colibri.tables(); return t.slice(1).filter(r => +r[2] > 1000).length"}`. Vedi [Script locale](#script-locale) |
-| `browse_read` | `text` (solo il contenuto principale: niente menu, intestazioni, piè di pagina, banner dei cookie o righe di JavaScript; `selector:"body"` per tutto), `table`, `find`, `describe`, `cards` (una riga per risultato con i ref dei pulsanti: `21:39 \| 23:01 \| 2 h 25 \| diretto \| € 9,90 \| [e54]`; `links:true` aggiunge l'URL pulito di ogni risultato; prezzi separati in `tot` con spedizione, `rif` prezzo di riferimento con avviso se lo sconto non è plausibile e `cond:` sconti condizionati; `sort:"price"`, `filter:"nero -ricondizionato"`, `maxPrice`), `fields` (solo le chiavi chieste: `query:"prezzo, classe energetica, dimensioni"`, avvisa se un altro sito dà un valore diverso per lo stesso modello), `pdf` (testo di un PDF scaricato o aperto, a pagine). `filter` su `text`/`table` tiene solo le righe che corrispondono. Con `url` legge un'altra pagina in una scheda in background senza lasciare quella attuale (in parallelo, cache di 10 minuti, `fresh:true` per ricaricare) |
+| `browse_read` | `text` (solo il contenuto principale: niente menu, intestazioni, piè di pagina, banner dei cookie o righe di JavaScript; `selector:"body"` per tutto), `table`, `find`, `describe`, `cards` (una riga per risultato con i ref dei pulsanti: `21:39 \| 23:01 \| 2 h 25 \| diretto \| € 9,90 \| [e54]`; `links:true` aggiunge l'URL pulito di ogni risultato; prezzi separati in `tot` con spedizione, `rif` prezzo di riferimento con avviso se lo sconto non è plausibile e `cond:` sconti condizionati; `sort:"price"`, `filter:"nero -ricondizionato"`, `maxPrice`), `fields` (solo le chiavi chieste: `query:"prezzo, classe energetica, dimensioni"`, avvisa se un altro sito dà un valore diverso per lo stesso modello), `pdf` (testo di un PDF scaricato o aperto, a pagine). `filter` su `text`/`table` tiene solo le righe che corrispondono. Con `url` legge un'altra pagina in una scheda in background senza lasciare quella attuale (in parallelo, cache fino a 10 minuti solo per pagine pubbliche e anonime, `fresh:true` per ricaricare) |
 | `browse_task` | Dati per etichetta (i campi omonimi in sezioni diverse si distinguono: `"indirizzo sede legale"` e `"indirizzo spedizione"`, anche dentro lo Shadow DOM), `answers`, `submit`, `expect`, `extract` tipizzato (testo, numero, importo, data, url, tabella). Le date divise in giorno / mese / anno (+ ore / minuti) si compilano da un solo valore: `"partenza": "12/06/2026 10:30"`. Una ricerca intera in 1 chiamata: `{url, params:{da, a, data, ora}, submit:"Cerca", read:"cards"}` → ~176 token |
 | `browse_screenshot` | JPEG ridotto della finestra, di un elemento o di una regione, con i riferimenti disegnati sopra |
 | `browse_stats` | Token usati nella sessione rispetto agli screenshot |
@@ -445,7 +563,7 @@ Le descrizioni dei tool sono in inglese telegrafico per il modello; l'output del
 
 | Variabile | Default | |
 |---|---|---|
-| `CB_ALLOWED_DOMAINS` | tutti | elenco separato da virgole |
+| `CB_ALLOWED_DOMAINS` | tutti | elenco separato da virgole. Colibri non naviga e non scarica pagine fuori dall'elenco: ogni richiesta di documento è controllata prima dell'invio (passaggi di redirect, frame, schede aperte da una pagina e letture PDF compresi); una scheda aperta da una pagina fuori dall'elenco non viene mai usata. Non filtrate: risorse secondarie (immagini, script, xhr). Le schede di sfondo di Colibri (letture di URL, gruppi, lotti di record, ricerche, laboratorio) e la scheda che riapre dopo un crash hanno il controllo dalla prima richiesta; se il controllo non si può installare, la scheda riaperta resta vuota e la risposta lo dice. Nel tuo Chrome (attach/cdp) il controllo sulle tue schede è attivo durante le chiamate di Colibri e vale allora per tutte le tue schede (le loro richieste passano da Colibri, la cache HTTP è spenta, una scheda nuova che apri verso un host escluso viene bloccata); una scheda che hai già aperto fuori dall'elenco si può leggere ma non usare per azioni; una scheda che apri durante una chiamata o entro 1,5 s dalla fine viene trattata come di Colibri e può essere chiusa. Mentre il controllo è attivo Playwright spegne la cache HTTP del browser, quindi le pagine ricaricano le risorse secondarie. Una scheda aperta da una pagina (popup, `target=_blank`) viene riaperta da Colibri sullo stesso indirizzo in una scheda controllata dalla prima richiesta; quella scheda non ha `window.opener`, e un modulo inviato a una scheda nuova non parte. Nel tuo Chrome vale per i popup delle schede guidate da Colibri, non per quelli delle tue schede. Con questo elenco i service worker non girano nel browser di Colibri e le schede controllate li scavalcano. Il controllo protegge ciò che Colibri stesso carica, non è un firewall di rete: gli script di una pagina possono comunque chiedere risorse secondarie, e nel tuo Chrome tra una chiamata e l'altra non si controlla nulla |
 | `CB_CONFIRM_SENSITIVE` | `true` | consigliato lasciarla attiva |
 | `CB_HEADLESS` | `false` | browser invisibile |
 | `CB_PROFILE_DIR` | `~/.colibri/profile` | qui restano accessi e cookie |
@@ -453,13 +571,13 @@ Le descrizioni dei tool sono in inglese telegrafico per il modello; l'output del
 | `CB_CHROME_PATH` | automatico | solo se Chrome/Edge non viene trovato |
 | `CB_ALLOW_SCREENSHOT` | `true` | |
 | `CB_HUMAN_WAIT` | `50` | secondi di attesa mentre risolvi un CAPTCHA / una verifica (`0` = non aspettare) |
-| `CB_TOOLS` | `all` | profilo dei tool: `all`, `lite` (search, open, do, read: ~1.240 token per turno invece di ~1.860), `read` (search, open, read: ~640), oppure un elenco come `search,open,read` |
+| `CB_TOOLS` | `all` | profilo dei tool: `all`, `lite` (search, open, do, read: ~1.400 token per turno invece di ~2.010), `read` (search, open, read: ~660), oppure un elenco come `search,open,read` |
 | `CB_STRIP_TRACKING` | `true` | toglie `utm_*`, `gclid`, `gbraid`, `fbclid`... dagli URL aperti da Colibri |
 | `CB_CLOSE_POPUPS` | `true` | chiude i popup promozionali (newsletter, sconto di benvenuto) con il loro pulsante Chiudi/×; mai finestre di login, pagamento o con più campi |
 | `CB_HUMAN_SHOW` | `true` | se il browser è invisibile e la verifica non si supera da sola, riapre Chrome visibile sulla stessa pagina |
 | `CB_MODE` / `CB_CDP_URL` | `launch` | `attach` = **il tuo Chrome di tutti i giorni, già aperto** (accessi mantenuti, vedi FAQ) · `cdp` = **modalità Chrome reale**: un Chrome normale su `--remote-debugging-port=9222` |
 | `CB_TAB` | `active` (`attach`/`cdp`), `new` (`launch`) | `active` = lavora nella scheda che stai guardando · `new` = scheda propria di Colibri, chiusa all'uscita |
-| `CB_USER_DATA_DIR` | automatico | in modalità `attach`, la cartella del profilo di Chrome in cui cercare (default: Chrome, Beta, Canary, Edge, Brave, Chromium) |
+| `CB_USER_DATA_DIR` | automatico | in modalità `attach`, la cartella del profilo di Chrome in cui cercare (default: Chrome, Beta, Canary, Edge, Brave, Chromium); se indicato, Colibri si collega solo al Chrome aperto su quel profilo (dalla 0.5.34) |
 | `CB_AUTO_CHROME` | `true` | in modalità `cdp`, avvia da solo il Chrome reale se sulla porta non risponde nessuno |
 | `CB_REAL_PROFILE_DIR` | `~/.colibri/real-chrome` | profilo del Chrome reale avviato da Colibri |
 | `CB_SEARCH_URL` | DuckDuckGo, poi Bing | pagina/e di ricerca per `browse_search`, `{q}` = testo cercato; più indirizzi separati da spazi vengono provati in ordine |
@@ -556,7 +674,7 @@ No. Le azioni con effetti (`!c`) richiedono il tuo ok esplicito, i dati segreti 
 <details>
 <summary><b>Cos'è la modalità script e quando conviene?</b></summary>
 
-Con `CB_CODE_MODE=1` il modello vede un solo tool, `browse_code`, e scrive un breve script asincrono (`await colibri.open({url}); const t = await colibri.tables({filter:"2026"}); return t.length`). Le definizioni dei tool scendono da circa 1.860 a circa 380 token per turno, e cicli, filtri e somme avvengono in locale: in chat entra solo il risultato finale. È facoltativa: gli 8 tool predefiniti non cambiano e `browse_do` accetta gli stessi script con `script`.
+Con `CB_CODE_MODE=1` il modello vede un solo tool, `browse_code`, e scrive un breve script asincrono (`await colibri.open({url}); const t = await colibri.tables({filter:"2026"}); return t.length`). Le definizioni dei tool scendono da circa 2.010 a circa 390 token per turno, e cicli, filtri e somme avvengono in locale: in chat entra solo il risultato finale. È facoltativa: gli 8 tool predefiniti non cambiano e `browse_do` accetta gli stessi script con `script`.
 </details>
 
 <div align="right"><a href="#top">↑ torna su</a></div>

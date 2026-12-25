@@ -1,12 +1,23 @@
+import { toEnglish } from './messages-en.js';
 import os from 'node:os';
 import path from 'node:path';
 import fs from 'node:fs';
 import { chromium } from 'playwright-core';
+import { readRecords } from './records.js';
+import { readWithCode, waitLoaded } from './lab.js';
+import { MUT_INIT } from './document.js';
+import { readLinkedPages } from './linked-pages.js';
+import { ReadCache } from './read-cache.js';
+import { CachePolicy } from './cache-policy.js';
+import { ActionWindow, controlChangeInPage, waitPattern } from './observation.js';
+import { configureLightRead } from './resources.js';
 import * as P from './page-script.js';
-import { renderView, renderDiff, snapKeys, lineOf, estTokens, readCover, filterAlts, matchesFilter } from './render.js';
+import { renderView, renderDiff, snapKeys, lineOf, readCover, filterAlts, matchesFilter } from './render.js';
 import { fold, similarity, choice, decide, PRESETS, splitList } from './engine.js';
 import { runTask } from './task.js';
 import { cdpAlive, findRunningChrome, launchRealChrome, userDataDirs } from './realchrome.js';
+import { ACTIONS, isScrollAll } from './steps.js';
+import { excerpt, optionList, windowFor } from './reading.js';
 import { pdfText } from './pdf.js';
 
 const clean = (v) => (typeof v === 'string' && !v.startsWith('${') ? v.trim() : '');
@@ -29,8 +40,9 @@ const firstLine = (e) => String((e && e.message) || e).split('\n')[0].replace(/^
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 // passi rimasti di un blocco interrotto: si possono riprendere con resume:true per qualche minuto
 const PLAN_TTL_MS = 10 * 60 * 1000;
-const planHint = (n, failed) =>
-  n ? ` · ${n} ${n > 1 ? 'passi successivi salvati' : 'passo successivo salvato'}: resume:true li esegue dopo ${failed ? 'i passi che invii (o il passo fermo ripetuto)' : 'la verifica'}` : '';
+const planHint = (n, failed, en=false) =>
+  n && en ? ` · ${n} steps saved. resume:true with ${failed?'corrected step or steps:[] to retry':'steps:[] after verification'}` :
+  n ? ` · ${n} ${n > 1 ? 'passi successivi salvati' : 'passo successivo salvato'}: resume:true con ${failed ? 'steps:[passo corretto] o steps:[] per riprovare' : 'steps:[] dopo la verifica'}` : '';
 export const within = (p, ms, msg = 'tempo scaduto') => {
   let t;
   return Promise.race([p, new Promise((_, rej) => (t = setTimeout(() => rej(new Error(msg)), ms)))]).finally(() => clearTimeout(t));
@@ -46,14 +58,23 @@ const hostOf = (u) => {
     return '';
   }
 };
+// 0.5.34: an address shown in a message without query and fragment (they may carry tokens); other schemes only by name
+const bareUrl = (u) => {
+  try {
+    const v = new URL(u);
+    return /^https?:$/.test(v.protocol) ? v.origin + v.pathname : v.protocol;
+  } catch {
+    return String(u).split(/[?#]/)[0];
+  }
+};
 // reti pubblicitarie e di affiliazione: le schede che restano li' non servono a chi naviga
 const JUNK_HOST = /(^|\.)(doubleclick\.net|googlesyndication\.com|googleadservices\.com|adservice\.google\.[a-z.]+|awin1\.com|tradedoubler\.com|zanox\.com|webgains\.com|clickbank\.net|redirectingat\.com|skimresources\.com|tradetracker\.net|prf\.hn|linksynergy\.com|anrdoezrs\.net|dpbolvw\.net|jdoqocy\.com|kqzyfj\.com|tkqlhce\.com|go2cloud\.org|sjv\.io|pxf\.io|taboola\.com|outbrain\.com|criteo\.com|adnxs\.com|admitad\.com|kelkoogroup\.net)$|^(track|tracking|click|clicks|redirect|adclick)\./i;
 export const isJunkUrl = (u) => !u || u === 'about:blank' || JUNK_HOST.test(hostOf(u));
 
-const eur = (n) => n.toFixed(2).replace('.', ',') + '€';
+const money = (n, unit = '€') => unit === '€' ? n.toFixed(2).replace('.', ',') + '€' : unit + n.toFixed(2);
 
 /** Schede filtrate, ordinate e paginate lato server: si legge solo cio' che serve. */
-export function cardsOut(r, { offset = 0, max = 20, sort, filter, maxPrice } = {}) {
+export function cardsOut(r, { en=false, offset = 0, max, sort, filter, maxPrice } = {}) {
   let items = r.items;
   const how = [];
   if (filter) {
@@ -66,27 +87,49 @@ export function cardsOut(r, { offset = 0, max = 20, sort, filter, maxPrice } = {
       const f = fold(it.row);
       return inc.every((a) => a.some((w) => f.includes(w))) && !exc.some((w) => f.includes(w));
     });
-    how.push(`filtro "${filter}"`);
+    how.push((en?"filter ":"filtro ")+JSON.stringify(filter));
   }
-  if (maxPrice !== undefined && maxPrice !== null && maxPrice !== '') {
+  const capped = maxPrice !== undefined && maxPrice !== null && maxPrice !== '';
+  const units = new Set(items.map(it => it.unit).filter(Boolean));
+  if ((sort || capped) && (units.size > 1 || items.some(it => it.mixed)))
+    throw new Error('valute diverse: filtra le schede per valuta prima di confrontare i prezzi');
+  if (capped) {
     items = items.filter((it) => it.t !== null && it.t !== undefined && it.t <= Number(maxPrice));
-    how.push(`max ${eur(Number(maxPrice))}`);
+    how.push(`max ${money(Number(maxPrice), [...units][0])}`);
   }
   if (sort === 'price' || sort === '-price') {
     const d = sort === 'price' ? 1 : -1;
     items = [...items].sort((a, b) => (a.t === null) - (b.t === null) || d * ((a.t || 0) - (b.t || 0)));
-    how.push(`per prezzo totale ${d > 0 ? 'crescente' : 'decrescente'}`);
+    how.push(en ? (d>0?'total price ascending':'total price descending') : `per prezzo totale ${d > 0 ? 'crescente' : 'decrescente'}`);
   }
-  const tag = `${r.sel}${how.length ? '; ' + how.join(', ') : ''}`;
-  if (!items.length) return `nessuna scheda corrisponde su ${r.total} (${tag})`;
-  const part = items.slice(offset, offset + max);
+  const hint = !offset && r.recordHint ? '\n'+r.recordHint : '';
+  const pageHint = r.next ? (r.next === true ? ' · next page available' : ' · next page: '+r.next) : '';
+  const tag = how.length ? how.join(', ') : r.sel;
+  if (en && (!items.length || offset>=items.length))
+    return (items.length?'End of list':'No matching cards')+` (${tag})${pageHint}`;
+  if (!items.length) return `nessuna scheda corrisponde su ${r.total} (${tag})${pageHint}`;
+  if (offset >= items.length) return `fine elenco: ${items.length} schede (${tag})${pageHint}`;
+  // Una pagina breve va restituita per intero. Un limite esplicito ha sempre precedenza.
+  const limit = max || (items.length - offset <= 40 ? 40 : 20);
+  const part = items.slice(offset, offset + limit);
+  // Su cataloghi omogenei separa le colonne una volta sola. Conserva tutti i
+  // riferimenti e i prezzi originali. Se un campo è ambiguo resta il formato esteso.
+  const simple = /^\[(e\d+) ([^\[\]\n]+)\] ([£$€]\d+[.,]\d{2}) \[(e\d+)\]$/;
+  const columns = part.length >= 8 && r.common?.filter(x => x.startsWith('[ref]=')).length === 1 &&
+    part.every(it => simple.test(it.row));
   const more = items.length - offset - part.length;
+  if (en) return `Cards ${offset+1}-${offset+part.length}/${items.length} (${tag})${pageHint}\n` +
+    (r.common?.length ? 'Shared: '+r.common.join(' · ')+'\n':'') +
+    (columns ? 'ref title price [ref]\n':'') +
+    part.map(it=>columns?it.row.replace(simple,'$1 $2 $3 $4'):it.row).join('\n') +
+    (more>0?`\n${more} more cards · offset:${offset+part.length}`:'') + hint;
   const of = items.length !== r.total ? `${items.length} (filtrate da ${r.total})` : `${r.total}`;
   return (
-    `schede ${offset + 1}-${offset + part.length} di ${of} (${tag})\n` +
+    `schede ${offset + 1}-${offset + part.length} di ${of} (${tag})${pageHint}\n` +
     (r.common && r.common.length ? `in tutte: ${r.common.join(' · ')}\n` : '') +
-    part.map((it) => it.row).join('\n') +
-    (more > 0 ? `\n… altre ${more} (offset:${offset + part.length})` : '')
+    (columns ? 'ref titolo prezzo [ref]\n' : '') +
+    part.map(it => columns ? it.row.replace(simple, '$1 $2 $3 $4') : it.row).join('\n') +
+    (more > 0 ? `\nALTRE ${more} SCHEDE NON MOSTRATE · continua con offset:${offset + part.length}` : '') + hint
   );
 }
 
@@ -100,16 +143,20 @@ const DIMS = [
 /** Valore di una chiave nella scheda tecnica: etichetta uguale, contenuta o simile. */
 export function fieldOf(d, key) {
   const fk = fold(key).replace(/\s+/g, ' ').trim();
+  const headingKey = /^(?:title|product title|product name|titolo|nome prodotto)$/.test(fk);
+  if (d.availability && /^(?:availability|stock|in stock|disponibilita)$/.test(fk)) return d.availability;
   if (d.price && PRICE_KEY.test(fk)) {
     const p = d.price;
-    if (/sped|shipping|consegna|versand/.test(fk)) return p.ship === null ? null : p.ship ? eur(p.ship) : 'gratis';
-    if (/riferimento|consigliato|listino/.test(fk)) return p.ref === null ? null : `${eur(p.ref)} ${p.refKind} (non verificato)`;
-    if (/total/.test(fk)) return p.tot !== null ? eur(p.tot) : p.price !== null ? eur(p.price) : null;
+    const amount = n => money(n, p.unit);
+    if (p.mixed && /total/.test(fk)) return 'non calcolabile: valute diverse';
+    if (/sped|shipping|consegna|versand/.test(fk)) return p.ship === null ? null : p.ship ? money(p.ship, p.shipUnit || p.unit) : 'gratis';
+    if (/riferimento|consigliato|listino/.test(fk)) return p.ref === null ? null : `${money(p.ref, p.refUnit || p.unit)} ${p.refKind} (non verificato)`;
+    if (/total/.test(fk)) return p.tot !== null ? amount(p.tot) : p.price !== null ? amount(p.price) : null;
     if (p.price !== null) {
-      let s = eur(p.price);
+      let s = amount(p.price);
       if (p.ship === 0) s += ' (sped gratis)';
-      else if (p.tot !== null) s += ` (tot ${eur(p.tot)} con sped ${eur(p.ship)})`;
-      if (p.ref !== null) s += ` | rif ${eur(p.ref)} ${p.refKind} -${Math.round((1 - p.price / p.ref) * 100)}%`;
+      else if (p.tot !== null) s += ` (tot ${amount(p.tot)} con sped ${money(p.ship, p.shipUnit || p.unit)})`;
+      if (p.ref !== null) s += ` | rif ${money(p.ref, p.refUnit || p.unit)} ${p.refKind} -${Math.round((1 - p.price / p.ref) * 100)}%`;
       if (p.cond.length) s += ` | cond:"${p.cond.join('; ')}" non confermato`;
       return s;
     }
@@ -127,7 +174,13 @@ export function fieldOf(d, key) {
     }
     if (sc && (!best || sc > best.sc)) best = { sc, v };
   }
+  if (headingKey && d.heading && best?.sc!==3) return d.heading;
   if (best) return best.v;
+  // Accept a shorter label only if no competing type could supply the value.
+  if (d.product && /^[\p{L}\d -]+ type$/u.test(fk)) {
+    const options = d.pairs.filter(([l])=>/(?:^| )type$/.test(fold(l).trim()));
+    if (options.length===1 && fold(options[0][0]).trim()==='type') return options[0][1];
+  }
   if (/^(dimensioni|dimensions|misure|abmessungen|ingombro)/.test(fk)) {
     const got = [];
     for (const [re, tag] of DIMS) {
@@ -142,27 +195,18 @@ export function fieldOf(d, key) {
 // codice del modello nel titolo (lettere e cifre): serve a riconoscere lo stesso prodotto su siti diversi
 const modelTokens = (title) => [...new Set((String(title).match(/[A-Za-z0-9][A-Za-z0-9-]{4,}/g) || []).filter((t) => /\d/.test(t) && /[A-Za-z]/.test(t)).map((t) => t.toUpperCase().replace(/-/g, '')))];
 
-/** Testo con i ref tolti: le schede lette in una scheda di sfondo non hanno elementi cliccabili. */
-const noRefs = (s) => s.replace(/ →\S+/g, '').replace(/\[[a-z]?\d*e\d+\]( \| )?/g, '').replace(/\[[a-z]?\d*e\d+ ([^\]]*)\]/g, '$1');
-
-// osservatore delle modifiche della pagina (attese e diff): nelle pagine nuove come init script, in quelle gia'
-// aperte dell'utente con evaluate; una sola volta per documento
-const MUT_INIT = () => {
-  if (window.__cbAdded) return;
-  window.__cbMut = performance.now();
-  window.__cbAdded = [];
+function safeSource(url) {
   try {
-    new MutationObserver((ms) => {
-      window.__cbMut = performance.now();
-      const a = window.__cbAdded;
-      for (const m of ms) {
-        if (m.type === 'childList') for (const n of m.addedNodes) a.push(n);
-        else if (m.type === 'characterData') a.push(m.target);
-      }
-      if (a.length > 600) a.splice(0, a.length - 300);
-    }).observe(document, { subtree: true, childList: true, attributes: true, characterData: true });
-  } catch {}
-};
+    const u=new URL(url);
+    if (!/^https?:$/.test(u.protocol) || u.username || u.password) return '';
+    if (u.href.length>400 || /token|secret|signature|session|auth|password|api[_-]?key|(?:^|[?&#])(?:key|sig|code|sid|nonce|otp)=/i.test(u.search+u.hash) ||
+        [...u.searchParams.keys()].some(k=>/token|secret|signature|session|auth|password|api[_-]?key/i.test(k))) return u.origin+' [path omitted]';
+    return u.href;
+  } catch { return ''; }
+}
+
+/** Background tabs cannot supply clickable foreground references. */
+const noRefs = (s) => s.replace(/ →\S+/g, '').replace(/\[[a-z]?\d*e\d+\]( \| )?/g, '').replace(/\[[a-z]?\d*e\d+ ([^\]]*)\]/g, '$1');
 
 export const ATTACH_HELP =
   'Nessun Chrome gia\' aperto con il debug remoto attivo. Nel tuo Chrome apri chrome://inspect/#remote-debugging, attiva ' +
@@ -189,8 +233,19 @@ export function loadConfig(env = process.env) {
     autoChrome: yes(env.CB_AUTO_CHROME, true),
     downloadsDir: clean(env.CB_DOWNLOADS_DIR) || (fs.existsSync(dl) ? dl : path.join(base, 'downloads')),
     headless: yes(env.CB_HEADLESS, false),
+    reuseTab: yes(env.CB_REUSE_TAB, true),
+    lightRead: yes(env.CB_LIGHT_READ, false),
+    records: yes(env.CB_RECORDS, true),
+    // 0.5.31: DOM laboratory (browse_read js and mode "outline"); CB_LAB=0 turns it off
+    lab: yes(env.CB_LAB, true),
+    readBatch: yes(env.CB_READ_BATCH, false),
+    // 0.5.30: English by default for the model; CB_READ_LANG=it keeps the Italian messages
+    readEnglish: clean(env.CB_READ_LANG)!=='it',
     allowed: list(env.CB_ALLOWED_DOMAINS),
     confirmSensitive: yes(env.CB_CONFIRM_SENSITIVE, true),
+    // 0.5.33: click and scroll of browse_read act on the tab: on the user's own Chrome (attach, cdp) they are off unless
+    // CB_READ_CLICK=1; browse_do, which asks before actions, does the same work there
+    readClick: yes(env.CB_READ_CLICK, !['cdp', 'attach'].includes(clean(env.CB_MODE))),
     allowScreenshot: yes(env.CB_ALLOW_SCREENSHOT, true),
     rejectCookies: yes(env.CB_REJECT_COOKIES, true),
     closePopups: yes(env.CB_CLOSE_POPUPS, true),
@@ -213,14 +268,59 @@ const ROLE_ALIAS = {
   radio: ['rad'], radiobutton: ['rad'], checkbox: ['chk', 'sw'], switch: ['sw', 'chk'],
   textbox: ['text', 'area', 'edit', 'num', 'date', 'pwd'], input: ['text', 'area', 'edit', 'num', 'date', 'pwd'], textarea: ['area', 'text'], searchbox: ['text'], spinbutton: ['num', 'text'],
   combobox: ['combo', 'sel'], select: ['sel', 'combo'], listbox: ['sel', 'combo'], option: ['opt'], menuitem: ['menu', 'opt', 'link', 'btn'],
-  tab: ['tab'], slider: ['range'],
+  // 0.5.32 (d2): ARIA tabs are listed as buttons (btn) in the view; role "tab" finds them too
+  tab: ['tab', 'btn', 'link'], slider: ['range'],
 };
-const ACTIONS = ['click', 'fill', 'type', 'select', 'check', 'press', 'pick', 'hover', 'scroll', 'wait', 'waitFor', 'goto', 'back', 'tab', 'upload', 'dialog', 'find', 'read'];
 const PICK_SEL = [
   '[role=option]', '[role=listbox] li', '.ui-menu-item', '.autocomplete-suggestion', '.tt-suggestion', '.pac-item',
   '.select2-results__option', '.mat-option', '.mat-mdc-option', '.ng-option', '.dropdown-item', '.choices__item--choice',
   '.awesomplete li', '.typeahead li', 'datalist option',
 ].map((s) => s + ':visible').join(',');
+
+// 0.5.34: thrown inside a shared load when the page may not be reused; the reader starts its own load
+const OWN_READ = Symbol('own read');
+
+// the requests that pass through the hook of a page that only reads: the documents, and what its scripts can send
+const CHECK_TYPES = ['Document', 'XHR', 'Fetch', 'Ping', 'EventSource', 'Other'];
+
+// 0.5.34: the pages the laboratory renders in the background. In place before the page's own scripts, in every frame, and without effect until
+// the page only reads: from its opening when it is opened to check a hidden text (readOnly), otherwise from the moment it has been copied
+// (holdPage sets __cbQuiet). A page that only reads does not send (forms, fetch, XHR and beacons other than GET, WebSocket messages) and opens
+// no window; it is not told of an error, and its own handlers still run. Once copied it does not submit GET forms or follow links either.
+// __cbHeldSend: it tried to send something whose answer it would use; __cbNeeds: to its own site, so data may be missing.
+const readerPage = (readOnly) => {
+  const quiet = () => window.__cbQuiet === true, only = () => readOnly || quiet();
+  const attr = Element.prototype.getAttribute, kind = new WeakMap();
+  const site = (h) => h.split('.').slice(-2).join('.');
+  const reads = (m) => /^(GET|HEAD|OPTIONS)$/i.test(m || 'GET');
+  const asked = (u) => { window.__cbHeldSend = true; try { if (site(new URL(u, document.baseURI).hostname) === site(location.hostname)) window.__cbNeeds = true; } catch {} };
+  // the native function stays what it is (name, length, behaviour) for the page; f decides whether a call goes through
+  const wrap = (o, name, f) => { const native = o && o[name]; if (typeof native === 'function') o[name] = new Proxy(native, { apply: (call, self, args) => f(() => Reflect.apply(call, self, args), self, args) }); };
+  const method = (f, by) => ((by && attr.call(by, 'formmethod')) || attr.call(f, 'method') || '').trim().toLowerCase();
+  const posts = (f, by) => only() && method(f, by) === 'post';
+  wrap(HTMLFormElement.prototype, 'submit', (go, form) => { if (posts(form)) window.__cbHeldForm = true; else if (!quiet()) return go(); });
+  // the page's own handlers go first and see the event as it is (many send it with fetch unless it was cancelled); then the default
+  // POST is cancelled, and if a handler stops the event on the way it can only aim at this tab, where the hook stops it
+  addEventListener('submit', (e) => { if (posts(e.target, e.submitter) || quiet()) { e.target.setAttribute('target', '_self'); e.submitter?.removeAttribute('formtarget'); } }, true);
+  addEventListener('submit', (e) => { if (e.defaultPrevented) return; if (posts(e.target, e.submitter)) { window.__cbHeldForm = true; e.preventDefault(); } else if (quiet()) e.preventDefault(); });
+  wrap(window, 'fetch', (go, self, [what, how]) => {
+    if (!only() || reads(how?.method || what?.method)) return go();
+    // sent and forgotten (statistics): the page does not wait for the answer
+    if (!(how?.keepalive ?? what?.keepalive) && (how?.mode || what?.mode) !== 'no-cors') asked(what?.url || String(what));
+    return new Promise(() => {});
+  });
+  // beacons and fetch with keepalive do not pass through the hook of the tab
+  wrap(window.Navigator?.prototype, 'sendBeacon', (go) => (only() ? true : go()));
+  wrap(window.WebSocket?.prototype, 'send', (go) => { if (!only()) return go(); window.__cbHeldSend = true; });
+  wrap(XMLHttpRequest.prototype, 'open', (go, x, [m, u]) => { kind.set(x, [m, u]); return go(); });
+  wrap(XMLHttpRequest.prototype, 'send', (go, x) => { const [m, u] = kind.get(x) || []; if (!only() || reads(m)) return go(); asked(u); });
+  // no new window, which would leave the hook's sight: in a visit the browser stops the ones opened without a gesture of the person
+  wrap(window, 'open', (go) => (only() ? null : go()));
+  addEventListener('click', (e) => {
+    const a = only() && e.composedPath().find((n) => n.localName === 'a' || n.localName === 'area');
+    if (a && (quiet() || !/^(|_self|_top|_parent)$/i.test(attr.call(a, 'target') || document.querySelector('base[target]')?.target || ''))) e.preventDefault();
+  }, true);
+};
 
 export class Session {
   constructor(cfg) {
@@ -243,26 +343,146 @@ export class Session {
     this.pending = new Set();
     this.net = new WeakMap();
     this.navAt = new WeakMap();
+    this.cardCache = new WeakMap();
+    // Only Colibri actions, in a browser we launched, opt a document into live reads.
+    this.interacted = new WeakMap();
+    this.typed = new WeakMap(); // tabs in which the caller has filled in or chosen something, with their address
+    this.lightPages = new WeakSet();
     // schede aperte da Colibri per conto suo (ricerche, letture di sfondo, ripristino): non sono popup da adottare
     this.internal = new WeakSet();
     this.bgBusy = 0;
     this.bgQueue = [];
     this.inUse = new Set();
+    // 0.5.34 (S1): tabs recover() is reloading; the end of another call does not release their hook
+    this.recovering = new Set();
+    this.blankAfterRecover = null;
+    this.idleRead = null;
+    this.recycled = new WeakSet();
+    this.readers = new WeakSet(); // pages with readerPage in place
+    this.delayed = new WeakMap();
     // pagine appena lette: testo, coppie etichetta-valore, schede; valgono 10 minuti
-    this.cache = new Map();
+    this.cache = new ReadCache();
+    // 0.5.34: one decision for every reuse point (see cache-policy.js)
+    this.policy = new CachePolicy(this);
+    this.guards = new WeakMap();
+    this.callGuarded = new Set(); // 0.5.34: tabs that got the domain hook during the current call (user's Chrome)
+    // 0.5.34: navigations stopped by the allowed domains (CDP hook of a tab or route of the context), newest last
+    this.blocks = [];
+    this.callStart = 0;
+    // 0.5.34: with allowed domains, a route on the whole context checks every navigation request before it is sent, also the
+    // first request of a tab opened by the page (a CDP hook can only be attached once Chrome reports the tab). Playwright turns
+    // the browser's HTTP cache off while a route is active: only with CB_ALLOWED_DOMAINS (always in Colibri's own browser,
+    // during calls in the user's Chrome, where it applies only to the tabs Colibri drives or that open during the call).
+    this.routeGuard = async (route, req) => {
+      let u = '';
+      try { u = req.url(); } catch {}
+      if (req.isNavigationRequest() && /^https?:/i.test(u)) {
+        let pg = null, orphan = false;
+        try { pg = req.frame().page(); } catch { orphan = true; }
+        if (this.cfg.mode === 'launch' || !pg || !this.hooked.has(pg) || pg === this.page || this.callGuarded.has(pg) || this.owned.has(pg)) {
+          if (!this.allowedUrl(u)) {
+            this.noteBlock(pg, u);
+            return route.abort('blockedbyclient').catch(() => {});
+          }
+          // 0.5.34 (Codex, 21/12): the first request of a tab opened by the page (popup, target=_blank) is issued before
+          // Playwright knows its tab: no hook can be on it, and Chrome does not show its redirect hops to a hook added later.
+          // It is not sent, the empty tab left behind is closed, and Colibri opens the same address in a tab of its own whose hook is
+          // active before the first request (GET, same referrer), so a redirect toward an excluded host is stopped too.
+          // A first request that is not a GET (a form sent to a new tab) is not sent and the answer says so.
+          if (orphan) {
+            let method = 'GET', referer;
+            try { method = req.method(); referer = req.headers().referer; } catch {}
+            // registered at once: the end of the action waits for it before looking at the new tabs
+            let done;
+            const pending = new Promise((ok) => (done = ok));
+            this.pendingOpen.add(pending);
+            try {
+              // 0.5.34 (ottava revisione, M2): in the user's Chrome only a tab opened by a tab Colibri drives is Colibri's; the
+              // first request of one opened by a tab of the person's own is not stopped (unchecked, as between calls); like any
+              // tab that opens during a call it may then be hooked, reported and treated as Colibri's (as in 0.5.33).
+              // When the opener cannot be told, the request is treated as Colibri's (not sent).
+              // bounded: a lookup that does not answer counts as "Colibri's" (the request is not sent)
+              const orphans = await within(this.orphanTargets(), 5000).catch(() => []);
+              const ours = this.cfg.mode !== 'launch' ? await within(this.ownTargetIds(), 5000).catch(() => null) : null;
+              const pick = (list) => (ours ? list.filter((t) => ours.has(t.openerId)) : list);
+              let mine = pick(orphans);
+              if (ours && orphans.length && !mine.length) return route.fallback().catch(() => {});
+              await route.abort('aborted').catch(() => {});
+              // the tab left behind stays empty and never finishes opening (a later connection to the browser could wait on
+              // it): it is closed. Not found before the abort (nona revisione, N2): looked for once more.
+              if (!orphans.length) {
+                await new Promise((ok) => setTimeout(ok, 200));
+                mine = pick(await within(this.orphanTargets(), 5000).catch(() => []));
+              }
+              await within(this.closeTargets(mine), 8000).catch(() => {});
+              if (method === 'GET') this.openInstead({ url: u, referer });
+              else this.events.push(this.cfg.readEnglish ? 'the page tried to open a new tab with a form submission: not opened, it could not be checked against the allowed domains'
+                : "la pagina ha provato ad aprire una scheda nuova inviando un modulo: non aperta, non si poteva controllare con i domini consentiti");
+              return;
+            } finally {
+              done();
+              this.pendingOpen.delete(pending);
+            }
+          }
+          // 0.5.34 (Codex, 21/12): the first request of a tab opened by the page (popup, target=_blank) can start before the
+          // tab's CDP hook is active, and Chrome does not show the redirect hops of a request already started to a hook added
+          // later (the route itself does not see redirect hops). That request is not sent: once the hook is active Colibri
+          // loads the same address in the tab (GET, same referrer), so a redirect toward an excluded host is stopped too.
+          // A first request that is not a GET, or a tab whose hook cannot be installed, stays unsent and the tab is not used.
+          const g = pg && !pg.isClosed() ? this.guards.get(pg) : null;
+          if (pg && !pg.isClosed() && !(g && g.active)) {
+            let main = false, method = 'GET', referer;
+            try { main = req.frame() === pg.mainFrame(); method = req.method(); referer = req.headers().referer; } catch {}
+            if (main) {
+              await route.abort('aborted').catch(() => {});
+              const again = (async () => {
+                if (this.cfg.mode !== 'launch') this.callGuarded.add(pg);
+                const h = g ? await within(g.ready, 8000).then(() => g) : await within(this.guardPage(pg), 8000);
+                if (!h || method !== 'GET') throw new Error('unchecked');
+                if (!pg.isClosed()) await pg.goto(u, { referer, waitUntil: 'commit', timeout: 15000 }).catch(() => {});
+              })().catch(() => { this.unchecked.add(pg); });
+              this.reroutes.set(pg, again);
+              return;
+            }
+            try {
+              if (!(await within(g ? g.ready.then(() => g) : this.guardPage(pg), 8000))) throw new Error('no hook');
+            } catch {
+              this.noteBlock(pg, u);
+              return route.abort('blockedbyclient').catch(() => {});
+            }
+          }
+        }
+      }
+      return route.fallback().catch(() => {});
+    };
+    this.actionWindow = new ActionWindow();
+    // 0.5.34 (Codex, 21/12): tabs opened by the page whose first request is loaded again once their hook is active, and tabs
+    // whose first request could not be checked (not sent, never used)
+    this.reroutes = new WeakMap();
+    this.unchecked = new WeakSet();
+    this.pendingOpen = new Set();
+    this.substitutes = new WeakSet(); // tabs Colibri opened in place of a tab opened by the page (openInstead)
+    this.targetIds = new WeakMap(); // page -> CDP target id (opener of the tabs it opens)
+    this.privatePages = new WeakSet();
+    this.docPrivacy = new WeakMap(); // page -> Cache-Control of its main document: { priv, noStore } (0.5.34)
+    this.pendingReads = new Map();
+    this.readLoads = new WeakMap();
+    this.opened = null;
     // valori letti con mode "fields" per l'avviso di incoerenza tra fonti
     this.facts = [];
     this.dialogAccept = false;
     this.last = null; // { page, url, modal, keys }
     this.PICK_SEL = PICK_SEL;
-    this.stats = { calls: 0, chars: 0, actions: 0, observations: 0, shots: 0, shotTokens: 0, toolMs: 0, vw: 1280, vh: 800 };
+    this.stats = { calls: 0, chars: 0, actions: 0, observations: 0, shots: 0, shotTokens: 0, reads: 0, cacheHits: 0, loads: 0, tabReads: 0, toolMs: 0, vw: 1280, vh: 800 };
   }
 
   // ---------- avvio e gestione browser ----------
   async ensure() {
     if (this.page && this.crashed.has(this.page)) {
-      this.events.push('la scheda era andata in crash: riaperta sulla stessa pagina');
-      return this.recover();
+      const p = await this.recover();
+      this.events.push(this.blankAfterRecover === p ? 'la scheda era andata in crash: ' + this.blankText()
+        : 'la scheda era andata in crash: riaperta sulla stessa pagina');
+      return p;
     }
     if (this.ctx && this.page && !this.page.isClosed()) return this.page;
     if (this.ctx) {
@@ -275,7 +495,7 @@ export class Session {
         this.owned.add(this.page);
         this.internal.add(this.page);
       }
-      this.hook(this.page);
+      this.hook(this.page, { existing: this.cfg.mode !== 'launch' });
       return this.page;
     }
     if (!this.launching) this.launching = this.launch().finally(() => (this.launching = null));
@@ -294,6 +514,12 @@ export class Session {
         if (run) {
           endpoint = run.ws;
           where = run.dir;
+        } else if (c.userDataDir) {
+          // 0.5.34 (Codex, 21/12): a profile named in CB_USER_DATA_DIR that is not open with remote debugging is an error,
+          // never a reason to connect to whatever Chrome listens on CB_CDP_URL (another profile, another person's session)
+          throw new Error(c.readEnglish
+            ? `No Chrome with remote debugging is open on the profile in CB_USER_DATA_DIR (${c.userDataDir}): Colibri does not connect to another Chrome. Open Chrome on that profile, enable chrome://inspect/#remote-debugging and retry.`
+            : `Nessun Chrome con il debug remoto attivo e' aperto sul profilo indicato in CB_USER_DATA_DIR (${c.userDataDir}): Colibri non si collega a un altro Chrome. Apri Chrome con quel profilo, attiva chrome://inspect/#remote-debugging e ripeti.`);
         } else if (await cdpAlive(c.cdpUrl)) where = c.cdpUrl;
         else throw new Error(ATTACH_HELP);
         this.httpBase = run ? `http://127.0.0.1:${run.port}` : c.cdpUrl;
@@ -339,13 +565,18 @@ export class Session {
           this.internal.add(this.page);
         }
       }
-      this.browser.on('disconnected', () => this.reset());
+      // 0.5.34: only the current connection resets the session (an older one may be kept open by recover, see there)
+      const b = this.browser;
+      b.on('disconnected', () => { if (this.browser === b) this.reset(); });
     } else {
       fs.mkdirSync(c.profileDir, { recursive: true });
       const base = {
         headless: c.headless,
         viewport: c.headless ? { width: 1280, height: 800 } : null,
         acceptDownloads: true,
+        // 0.5.34 (Codex, 21/12): with allowed domains no service worker: a navigation answered by a service worker is not
+        // seen by the domain hook of the tab (the worker may fetch another host and return it as the page)
+        serviceWorkers: c.allowed.length ? 'block' : 'allow',
         args: ['--no-first-run', '--no-default-browser-check', ...c.extraArgs],
       };
       const tries = c.chromePath ? [{ executablePath: c.chromePath }] : [{ channel: 'chrome' }, { channel: 'msedge' }, {}];
@@ -365,21 +596,37 @@ export class Session {
       this.page = this.ctx.pages()[0] || (await this.ctx.newPage());
     }
     this.ctx.setDefaultTimeout(8000);
+    if (this.cfg.allowed.length && this.cfg.mode === 'launch') await this.ctx.route('**/*', this.routeGuard);
+    // 0.5.34 (ottava revisione, M3): a connection made again during a call (crash, lost connection) has the call's route
+    // before Colibri uses it; the route of the older connection is removed
+    if (this.cfg.allowed.length && this.cfg.mode !== 'launch' && this.guardDepth) await this.routeSync();
     await this.ctx.addInitScript(MUT_INIT);
     // pagine gia' aperte nel Chrome dell'utente: l'osservatore si aggiunge subito, senza ricaricarle
     if (this.page) await within(this.page.evaluate(MUT_INIT), 2000).catch(() => {});
-    this.ctx.on('close', () => this.reset());
-    this.ctx.on('page', (p) => {
+    // 0.5.34: an older connection kept open by recover (user's Chrome, allowed domains) neither resets nor adopts tabs
+    const ctx = this.ctx;
+    ctx.on('close', () => { if (this.ctx === ctx) this.reset(); });
+    ctx.on('page', (p) => {
+      if (this.ctx !== ctx) return;
       this.hook(p);
       this.newPages.push(p);
       this.bornAt.set(p, Date.now());
       // schede aperte mentre Colibri agisce (popup, target=_blank): sono sue
       if (this.acting) this.owned.add(p);
     });
-    for (const p of this.ctx.pages()) this.hook(p);
+    for (const p of this.ctx.pages()) this.hook(p, { existing: this.cfg.mode !== 'launch' });
   }
 
   reset() {
+    this.policy.newGeneration();
+    this.idleRead = null;
+    this.inUse.clear();
+    this.recovering.clear();
+    this.cardCache = new WeakMap();
+    this.opened = null;
+    this.cache.clear();
+    this.actionWindow.clear();
+    this.pendingReads.clear();
     this.ctx = null;
     this.page = null;
     this.browser = null;
@@ -440,9 +687,15 @@ export class Session {
   async useActive() {
     const p = await this.activePage();
     if (!p) return null;
+    this.hook(p, { existing: this.cfg.mode !== 'launch' });
+    // during a call the tab the user is looking at becomes the working tab: it is checked like the starting tab.
+    // 0.5.34 (S4): it becomes the working tab only once the check is in place
+    if (this.cfg.allowed.length && this.guardDepth && this.cfg.mode !== 'launch' && !this.internal.has(p)) {
+      this.callGuarded.add(p);
+      await this.guardPage(p);
+    }
     this.page = p;
     this.last = null;
-    this.hook(p);
     await within(p.evaluate(MUT_INIT), 2000).catch(() => {});
     return p;
   }
@@ -458,6 +711,9 @@ export class Session {
       url = old && !old.isClosed() ? old.url() : '';
     } catch {}
     this.last = null;
+    this.blankAfterRecover = null;
+    // 0.5.34 (Codex, 21/12): the address actually reloaded in the reopened tab ('' when the tab stays empty), for the message
+    this.recoveredTo = '';
     let p = null;
     if (this.ctx) {
       try {
@@ -475,58 +731,182 @@ export class Session {
     if (!p) {
       try {
         if (this.cfg.mode !== 'launch') {
-          if (this.browser) await within(this.browser.close(), 3000);
+          // 0.5.34 (Codex, 21/12): with allowed domains the old connection is left open. Closing it would release the domain
+          // hook of every tab still loading on it (a background read, the reopened tab): a later redirect of those tabs to an
+          // excluded host would be sent. A new connection is made; the old one ends with the process or with the browser.
+          if (this.browser && !this.cfg.allowed.length) await within(this.browser.close(), 3000);
         } else if (this.ctx) await within(this.ctx.close(), 5000);
       } catch {}
       this.reset();
       p = await this.ensure();
     }
-    if (/^https?:/.test(url)) {
-      await within(p.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 }), 16000).catch(() => {});
-      await this.settle(p, 4000, 200).catch(() => {});
+    // 0.5.34: an address outside the allowed domains is not reopened (no request to an excluded host)
+    if (/^https?:/.test(url) && this.allowedUrl(url)) {
+      // 0.5.34 (Q7): with allowed domains the reopened tab carries the hook before its first request (a redirect of that
+      // address to an excluded host is not followed); without the hook it is not reopened. In the user's Chrome the hook is
+      // released when no call is running, as for the tabs of a call.
+      // 0.5.34 (S1, T1): from before the hook is installed until the reload ends the tab is protected like a running call:
+      // a call that ends meanwhile does not release its hook
+      if (this.cfg.allowed.length) this.recovering.add(p);
+      let g = null;
+      try {
+        g = this.cfg.allowed.length ? await this.guardPage(p).catch(() => null) : null;
+        if (this.cfg.allowed.length && !g) { this.blankAfterRecover = p; return p; }
+        // the message says "restored on the same page" only when the reload went through (ottava revisione)
+        if (await within(p.goto(url, { waitUntil: 'domcontentloaded', timeout: 15000 }), 16000).then(() => true, () => false)) this.recoveredTo = url;
+        await this.settle(p, 4000, 200).catch(() => {});
+      } finally {
+        this.recovering.delete(p);
+        if (g && this.cfg.mode !== 'launch') { if (this.guardDepth) this.callGuarded.add(p); else await this.unguard(p); }
+      }
     }
     return p;
+  }
+
+  /** 0.5.34 (S3): the tab reopened after a crash stays empty when the allowed-domains hook could not be installed on it. */
+  blankText() {
+    return this.cfg.readEnglish ? 'tab reopened empty: the allowed-domains check could not be installed on it, open the address again'
+      : "scheda riaperta vuota: non è stato possibile installare il controllo dei domini consentiti, apri di nuovo l'indirizzo";
+  }
+
+  // 0.5.34: a navigation Colibri starts to an address (browse_open, goto steps, browse_task url): the document skips the
+  // browser's HTTP cache for this navigation only when fresh:true, when the site's identity changed in this session (login,
+  // logout, a cookie set or removed) or when cookies go with the request. The HTTP cache keeps one copy per address, whoever
+  // it was for (same rule as the background reads, cache-policy.js bypassFor). Links clicked in the page follow the usual cache.
+  async navTo(page, u, fresh = false) {
+    const navPage = page;
+    const bypass = await this.policy.bypassFor(u, !!fresh);
+    const ownGuard = bypass && !this.guards.get(navPage);
+    const guard = bypass ? await this.guardPage(navPage, { install: true }) : null;
+    if (guard) guard.bypass = true;
+    let out = null;
+    try {
+      out = await this.nav(page, u);
+      return out;
+    } finally {
+      if (guard) guard.bypass = false;
+      if (out?.page && out.page !== navPage) { const rg = this.guards.get(out.page); if (rg) rg.bypass = false; }
+      // a hook installed here only for the bypass does not stay on the tab (it stays in Colibri's own browser with allowed domains)
+      if (ownGuard && !this.guardDepth && (this.cfg.mode !== 'launch' || !this.cfg.allowed.length)) await this.unguard(navPage);
+    }
   }
 
   /** goto che regge le navigazioni interrotte (pagine che si ricaricano da sole) e le schede scollegate. */
   async nav(page, url, timeout = 30000) {
     for (let k = 0; ; k++) {
+      // 0.5.33: the status of the main document, kept for the error an empty 4xx/5xx body causes in Chrome
+      // (ERR_HTTP_RESPONSE_CODE_FAILURE carries no status)
+      let status = 0, retryAfter = '';
+      const p0 = page;
+      const navStart = Date.now();
+      const onResp = (r) => {
+        try { if (r.request().isNavigationRequest() && r.frame() === p0.mainFrame()) { status = r.status(); retryAfter = r.headers()['retry-after'] || ''; } } catch {}
+      };
+      p0.on('response', onResp);
       try {
         const resp = await within(page.goto(url, { waitUntil: 'domcontentloaded', timeout }), timeout + 5000, 'pagina non risponde');
         return { page, resp };
       } catch (e) {
         const m = String((e && e.message) || e);
+        if (/ERR_BLOCKED_BY_CLIENT/.test(m)) {
+          const b = this.blockedSince(p0, navStart);
+          if (b) throw this.outsideError(url, b);
+        }
+        if (/ERR_HTTP_RESPONSE_CODE_FAILURE/.test(m) && (status === 403 || status === 429)) throw this.refusedError(status, url, retryAfter);
+        if (/ERR_TOO_MANY_REDIRECTS/.test(m)) throw this.redirectError('browser', url, url, 20);
+        if (/ERR_HTTP_RESPONSE_CODE_FAILURE/.test(m))
+          throw new Error(status ? 'HTTP '+status+' at '+hostOf(url)+'. Check the URL against links on the source page.'
+            : 'Navigation failed at '+hostOf(url)+' (HTTP status unavailable). Check the URL against source links.');
         if (k >= 1 || /download is starting/i.test(m)) throw e;
         if (BROKEN.test(m)) {
-          if (page === this.page) page = await this.recover();
-          else throw e;
+          if (page === this.page) {
+            const og = this.guards.get(page);
+            page = await this.recover();
+            // 0.5.34 (S2): with allowed domains the reopened tab is navigated only with its hook (redirect hops checked)
+            if (this.cfg.allowed.length) {
+              if (this.guardDepth && this.cfg.mode !== 'launch') this.callGuarded.add(page);
+              await this.guardPage(page);
+            }
+            // 0.5.34 (N12): the reopened tab keeps the HTTP-cache bypass of this navigation
+            if (og?.bypass) { const ng = await this.guardPage(page, { install: true }).catch(() => null); if (ng) ng.bypass = true; }
+          } else throw e;
         } else if (/ERR_ABORTED|interrupted by another navigation|frame was detached/i.test(m)) await sleep(600);
         else throw e;
+      } finally {
+        p0.off('response', onResp);
       }
     }
   }
 
   /** Scheda di sfondo per ricerche e letture indipendenti: al massimo 3 insieme, la pagina attiva non cambia. */
-  async bgPage() {
+  async bgPage(origin) {
     if (this.bgBusy >= 3) await new Promise((r) => this.bgQueue.push(r));
     this.bgBusy++;
+    let p = null;
     try {
       await this.ensure();
-      const p = await within(this.ctx.newPage(), 10000, 'il browser non risponde');
+      const idle = this.idleRead;
+      if (origin && idle) {
+        this.idleRead = null;
+        const q = idle.page;
+        if (idle.origin === origin && !q.isClosed() && q.url() === 'about:blank' && q.context() === this.ctx) return q;
+        this.inUse.delete(q);
+        await q.close().catch(() => {});
+      }
+      p = await within(this.ctx.newPage(), 10000, 'il browser non risponde');
       this.internal.add(p);
       this.owned.add(p);
       this.inUse.add(p);
       this.hook(p);
+      // 0.5.34 (R1): with allowed domains the hook is on before the first request, also in the user's Chrome between calls
+      // (there the context route exists only during a call, and only this hook sees the hops of a redirect)
+      if (this.cfg.allowed.length) await this.guardPage(p);
       return p;
     } catch (e) {
+      if (p) { this.inUse.delete(p); await p.close().catch(() => {}); }
       this.bgDone();
       throw e;
     }
   }
 
+  // The browser owns HTTP freshness. Keep at most one *empty* renderer, only
+  // in our own headless context. A failed cleanup always discards the tab.
+  async releaseRead(p, url) {
+    if (url && this.cfg.mode==='launch' && this.cfg.headless && this.cfg.reuseTab &&
+        !this.idleRead && !this.readers.has(p) && !p.isClosed() && p.url()===url && p.frames().length===1) {
+      try {
+        const eligible = await within(p.evaluate(() =>
+          !window.name && !sessionStorage.length && !window.opener &&
+          !document.querySelector('input[type=password],iframe,embed,object') &&
+          !!document.querySelector('link[rel~=stylesheet][href],script[src],img[src]')), 1000);
+        if (eligible) {
+          await p.goto('about:blank', {timeout:1500});
+          const cdp=await within(p.context().newCDPSession(p),1000);
+          try { await within(cdp.send('Page.resetNavigationHistory'),1000); }
+          finally { await cdp.detach().catch(()=>{}); }
+          if (!this.idleRead && this.ctx===p.context() && p.url()==='about:blank' && !p.isClosed()) {
+            this.recycled.add(p);
+            this.idleRead={page:p, origin:new URL(url).origin};
+            this.bgDone();
+            return;
+          }
+        }
+      } catch {}
+    }
+    await this.bgClose(p);
+  }
+
   async bgClose(p) {
     if (p) this.inUse.delete(p);
     if (p && !p.isClosed()) await within(p.close(), 3000).catch(() => {});
+    // 0.5.32 (d7): a lab tab gave its slot back when it was opened
+    if (p && this.freeSlot?.has(p)) { this.freeSlot.delete(p); return; }
+    this.bgDone();
+  }
+
+  /** 0.5.32 (d7): a background tab that loads nothing from the network (the DOM lab) gives its slot back to page loads. */
+  releaseSlot(p) {
+    (this.freeSlot || (this.freeSlot = new WeakSet())).add(p);
     this.bgDone();
   }
 
@@ -540,6 +920,10 @@ export class Session {
   // in corso dalla scheda attiva. Le altre (pubblicita' durante un goto, popup di sfondo) restano in sfondo o,
   // se vuote o pubblicitarie e aperte da Colibri, si chiudono.
   async adoptNewPages(act = 'click', from = this.page, since = 0) {
+    // 0.5.34 (Codex, 21/12): a tab Colibri is opening in place of one opened by the page is waited for
+    // (nona revisione, N1) also those started while waiting: an orphan's branch registers the tab it opens before it ends
+    for (const t0 = Date.now(); this.pendingOpen.size && Date.now() - t0 < 20000;)
+      await within(Promise.allSettled([...this.pendingOpen]), Math.max(1, 20000 - (Date.now() - t0))).catch(() => {});
     const list = this.newPages.filter((p) => !p.isClosed() && !this.internal.has(p));
     this.newPages = [];
     const notes = [];
@@ -553,18 +937,40 @@ export class Session {
       // target=_blank e' noopener per default: opener nullo vale come aperta dalla scheda attiva
       if (o === from || o === null) cands.push(p);
     }
+    for (const p of list) if (this.reroutes.has(p)) await within(this.reroutes.get(p), 20000).catch(() => {});
     for (const p of cands) {
       await p.waitForLoadState('domcontentloaded', { timeout: 8000 }).catch(() => {});
       // redirect di affiliazione o popup che parte vuoto: si lascia il tempo di arrivare alla pagina vera
       if (isJunkUrl(p.url())) await p.waitForURL((u) => !isJunkUrl(String(u)), { timeout: 4000, waitUntil: 'commit' }).catch(() => {});
     }
     let bg = 0;
+    // 0.5.34: with allowed domains, a tab opened by the page that is outside them (or on the browser's error page after a
+    // blocked navigation) is never adopted nor read; Colibri closes it when it opened during its action
+    if (this.cfg.allowed.length) {
+      for (const p of list) {
+        if (p.isClosed() || (this.bornAt.get(p) || 0) < since) continue;
+        const u = p.url();
+        const outside = /^https?:/i.test(u) && !this.allowedUrl(u);
+        const blocked = /^chrome-error:/.test(u) ? this.blockedSince(p, 0) || this.blockedSince(null, since || 0) : '';
+        const unchecked = this.unchecked.has(p) || (/^chrome-error:/.test(u) && !blocked && !this.reroutes.has(p) && !this.substitutes.has(p));
+        if (!outside && !blocked && !unchecked) continue;
+        const h = hostOf(outside ? u : blocked) || '?';
+        const mine = this.owned.has(p);
+        if (unchecked && !outside && !blocked) notes.push(this.cfg.readEnglish ? `a tab opened by the page could not be checked against the allowed domains: its request was not sent, not used${mine ? ', closed' : ''}`
+          : `una scheda aperta dalla pagina non si e' potuta controllare con i domini consentiti: la sua richiesta non e' partita, non usata${mine ? ', chiusa' : ''}`);
+        else notes.push(this.cfg.readEnglish ? `a tab opened by the page went to ${h}, outside the allowed domains: not used${mine ? ', closed' : ''}`
+          : `una scheda aperta dalla pagina e' andata su ${h}, fuori dai domini consentiti: non usata${mine ? ', chiusa' : ''}`);
+        if (mine) await p.close().catch(() => {});
+        const k = cands.indexOf(p);
+        if (k >= 0) cands.splice(k, 1);
+      }
+    }
     for (const p of list) {
       if (p.isClosed()) continue;
       const junk = isJunkUrl(p.url()) && this.owned.has(p);
       if (cands.includes(p)) {
         if (junk) {
-          notes.push(`chiusa scheda inutile (${hostOf(p.url()) || 'vuota'})`);
+          notes.push(this.cfg.readEnglish ? `closed a useless tab (${hostOf(p.url()) || 'empty'})` : `chiusa scheda inutile (${hostOf(p.url()) || 'vuota'})`);
           await p.close().catch(() => {});
         } else keep = p;
       } else if (junk) await p.close().catch(() => {});
@@ -573,8 +979,8 @@ export class Session {
     if (keep) {
       this.page = keep;
       await keep.bringToFront().catch(() => {});
-      notes.push(`aperta nuova scheda, ora attiva (${keep.url()})`);
-    } else if (bg) notes.push(`${bg} scheda aperta dalla pagina in sfondo, non attiva (tab:"list" per vederla)`);
+      notes.push(this.cfg.readEnglish ? `new tab opened, now active (${keep.url()})` : `aperta nuova scheda, ora attiva (${keep.url()})`);
+    } else if (bg) notes.push(this.cfg.readEnglish ? `${bg} tab opened by the page in the background, not active (tab:"list" to see it)` : `${bg} scheda aperta dalla pagina in sfondo, non attiva (tab:"list" per vederla)`);
     return notes;
   }
 
@@ -599,9 +1005,25 @@ export class Session {
     return n ? `chiuse ${n} schede di sfondo (vuote, doppie, pubblicita' o oltre le 3 piu' recenti)` : '';
   }
 
-  hook(p) {
+  // existing: a tab that was already open in the user's Chrome (found when Colibri connects, or the tab the user is looking at):
+  // never "opened by the page", so it gets no domain hook here (Q1: the call counter now goes up before ensure())
+  hook(p, { existing = false } = {}) {
     if (this.hooked.has(p)) return;
     this.hooked.add(p);
+    // 0.5.34: in Colibri's own browser every tab carries the domain hook; in the user's Chrome only while Colibri drives it.
+    // The first request of a tab opened by the page is checked by the context route (routeGuard), before this hook exists;
+    // a tab found outside the allowed domains here is reported (and closed in Colibri's own browser).
+    if (this.cfg.allowed.length && !this.internal.has(p) && !existing && (this.cfg.mode === 'launch' || this.guardDepth)) {
+      if (this.cfg.mode !== 'launch') this.callGuarded.add(p);
+      this.guardPage(p).then(() => {
+        const u = p.url();
+        if (!p.isClosed() && /^https?:/.test(u) && !this.allowedUrl(u)) {
+          this.events.push(this.cfg.readEnglish ? `a tab opened by the page went to ${hostOf(u)}, outside the allowed domains${this.cfg.mode === 'launch' ? ': closed' : ''}`
+            : `una scheda aperta dalla pagina e' andata su ${hostOf(u)}, fuori dai domini consentiti${this.cfg.mode === 'launch' ? ': chiusa' : ''}`);
+          if (this.cfg.mode === 'launch') p.close().catch(() => {});
+        }
+      }).catch(() => {});
+    }
     // renderer morto (memoria, crash): ogni evaluate resterebbe appeso, la scheda va riaperta
     p.on('crash', () => this.crashed.add(p));
     const net = new Map();
@@ -614,12 +1036,61 @@ export class Session {
       if (net.delete(r)) net.last = Date.now();
     };
     p.on('request', (r) => {
+      if (r.isNavigationRequest() && r.resourceType() === 'document') {
+        try {
+          if (r.frame() === p.mainFrame()) {
+            net.refused = 0;
+            net.documentUrl = null;
+            // 0.5.34: the private / no-store mark belongs to the document, not to the tab: a new main document starts unmarked
+            // (the first hop only; a redirect keeps the mark of the hop before it)
+            let first = true;
+            try { first = !r.redirectedFrom(); } catch {}
+            if (first) this.privatePages.delete(p);
+          }
+        } catch {}
+      }
       if (!SKIP.test(r.resourceType()) && !TRACK.test(r.url())) net.set(r, (net.last = Date.now()));
+      this.policy.onRequest(p, r);
+    });
+    // Record a refusal on the document or a data request. A failing
+    // thumbnail alone does not establish a rate limit on pagination.
+    p.on('response', r => {
+      // Only a completed GET navigation can represent a reusable search
+      // result. A POST receipt or pushState URL may have no GET equivalent.
+      if (r.request().resourceType() === 'document' && r.status() === 200 && r.request().method() === 'GET') {
+        try {
+          if (r.frame() === p.mainFrame()) net.documentUrl = r.url();
+        } catch {}
+      }
+      // 0.5.34: status of the main document, so that a 403/429 page is reported as the site's answer, not as a blocked browser
+      try {
+        if (r.request().isNavigationRequest() && r.frame() === p.mainFrame() && !(r.status() >= 300 && r.status() < 400)) {
+          net.docStatus = r.status();
+          net.retryAfter = r.headers()['retry-after'] || '';
+        }
+      } catch {}
+      // 0.5.34: whether a copy of this page may be reused is decided by this.policy (main document, frames, xhr and fetch,
+      // cookies and authorization); privatePages only keeps a page marked private or no-store out of the shortcuts below
+      const cc = r.request().resourceType()==='document' ? r.headers()['cache-control'] || '' : '';
+      if (/\b(private|no-store)\b/i.test(cc)) this.privatePages.add(p);
+      try {
+        if (r.request().resourceType() === 'document' && r.frame() === p.mainFrame() && !(r.status() >= 300 && r.status() < 400))
+          this.docPrivacy.set(p, { priv: /\bprivate\b/i.test(cc), noStore: /\bno-store\b/i.test(cc) });
+      } catch {}
+      this.policy.onResponse(p, r);
+      if ([403,429].includes(r.status()) && ['xhr','fetch','document'].includes(r.request().resourceType()))
+        net.refused = r.status();
     });
     p.on('requestfinished', end);
     p.on('requestfailed', end);
     p.on('framenavigated', (f) => {
       if (f === p.mainFrame()) {
+        if (this.opened?.page === p) this.opened = null;
+        this.actionWindow.clear(p);
+        this.cardCache.delete(p);
+        this.interacted.delete(p);
+        this.typed.delete(p);
+        this.delayed.delete(p);
         net.clear();
         this.navAt.set(p, Date.now());
       }
@@ -678,6 +1149,374 @@ export class Session {
     return id;
   }
 
+  // 0.5.34: a CDP Fetch hook on the documents of a page Colibri drives. With CB_ALLOWED_DOMAINS, a document request
+  // (navigation, redirect hop, frame) to a host outside them is refused before it is sent; with bypass, the document skips
+  // the browser's HTTP cache (Cache-Control: no-cache on the request) for fresh:true and for reads that carry an identity.
+  // Subresources (images, scripts, styles, xhr) are not filtered: the perimeter is the documents.
+  /** 0.5.34 (Codex, 21/12): the address a tab opened by the page wanted to load (its first request was not sent, see
+   *  routeGuard), opened in a tab of Colibri's own that carries the hook before its first request. The tab counts as opened
+   *  by the page (adopted after the action like a popup). */
+  openInstead(o) {
+    const job = (async () => {
+      const p = await within(this.ctx.newPage(), 10000);
+      this.owned.add(p);
+      this.substitutes.add(p);
+      if (this.cfg.mode !== 'launch') this.callGuarded.add(p);
+      const g = await within(this.guardPage(p), 8000).catch(() => null);
+      if (!g || !g.active) { this.unchecked.add(p); return; }
+      await p.goto(o.url, { referer: o.referer, waitUntil: 'commit', timeout: 15000 }).catch(() => {});
+    })().catch(() => {});
+    this.pendingOpen.add(job);
+    job.finally(() => this.pendingOpen.delete(job));
+  }
+
+  /** 0.5.34 (Codex, 21/12): CDP session on a tab of the context, for browser-wide target queries. */
+  async targetSession() {
+    // the browser's own session first (user's Chrome); else the first tab that answers, a crashed one skipped (nona revisione, N2)
+    if (this.browser?.newBrowserCDPSession) {
+      const cs = await within(this.browser.newBrowserCDPSession(), 3000).catch(() => null);
+      if (cs) return cs;
+    }
+    for (const p of new Set([this.page, ...(this.ctx?.pages() || [])])) {
+      if (!p || p.isClosed() || this.crashed.has(p)) continue;
+      const cs = await within(this.ctx.newCDPSession(p), 3000).catch(() => null);
+      if (cs) return cs;
+    }
+    return null;
+  }
+
+  /** 0.5.34 (Codex, 21/12): tabs opened by a page whose first request has not been sent yet (see routeGuard): an empty page
+   *  target with an opener. */
+  async orphanTargets() {
+    let cs = null;
+    try {
+      cs = await this.targetSession();
+      if (!cs) return [];
+      const { targetInfos } = await within(cs.send('Target.getTargets'), 3000);
+      return targetInfos.filter((t) => t.type === 'page' && t.url === '' && t.openerId);
+    } catch { return []; } finally { if (cs) await within(cs.detach(), 2000).catch(() => {}); }
+  }
+
+  /** 0.5.34 (ottava revisione, M2): CDP target ids of the tabs Colibri drives (working tab, tabs of the call, its own tabs). */
+  async ownTargetIds() {
+    // only tabs of the current connection (a connection made again keeps the older tabs in callGuarded)
+    const tabs = [...new Set([this.page, ...this.callGuarded, ...this.owned])].filter((q) => q && !q.isClosed() && q.context() === this.ctx);
+    const ids = await Promise.all(tabs.map(async (q) => {
+      if (this.targetIds.has(q)) return this.targetIds.get(q);
+      let cs = null;
+      try {
+        cs = await within(this.ctx.newCDPSession(q), 3000);
+        const id = (await within(cs.send('Target.getTargetInfo'), 3000)).targetInfo.targetId;
+        this.targetIds.set(q, id);
+        return id;
+      } catch { return null; } finally { if (cs) await within(cs.detach(), 2000).catch(() => {}); }
+    }));
+    return new Set(ids.filter(Boolean));
+  }
+
+  async closeTargets(list) {
+    if (!list.length) return;
+    let cs = null;
+    try {
+      cs = await this.targetSession();
+      for (const t of list) await within(cs.send('Target.closeTarget', { targetId: t.targetId }), 3000).catch(() => {});
+    } catch {} finally { if (cs) await within(cs.detach(), 2000).catch(() => {}); }
+  }
+
+  /** 0.5.34 (Codex, 21/12): the caller acted on the tab and asks for its own address. */
+  actedOn(url) {
+    const t = this.page;
+    return !!t && !t.isClosed() && this.matchesTab(url) && this.interacted.get(t) === t.url();
+  }
+
+  typedOn(url) {
+    const t = this.page;
+    return !!t && !t.isClosed() && this.matchesTab(url) && this.typed.get(t) === t.url();
+  }
+
+  /** 0.5.34 (Codex, 21/12): said when a read by url of the tab's own address after an action came from the address (fresh, or
+   *  a page that may not be reused): text modes, records (fields) and the lab (js, outline) alike. */
+  bypassNote(fresh) {
+    return this.cfg.readEnglish ? '[read again from the address' + (fresh ? ' (fresh)' : ' (page not reusable)') + ': the filters and actions in the tab are not included; omit url to read the tab]'
+      : '[riletta dall\'indirizzo' + (fresh ? ' (fresh)' : ' (pagina non riutilizzabile)') + ': filtri e azioni della scheda non inclusi; ometti url per leggere la scheda]';
+  }
+
+  /** 0.6.0: said when the open tab is at the address just read again and the same read gives something else there. */
+  gapNote() {
+    return this.cfg.readEnglish ? '[read again from the address: the open tab gives something that this answer does not have; omit url to read the tab]'
+      : '[riletta dall\'indirizzo: la scheda aperta dà qualcosa che in questa risposta non c\'è; ometti url per leggere la scheda]';
+  }
+
+  /** The open tab is at this address (it may not answer for it: no-store, private, fresh). */
+  atTab(url) {
+    const t = this.page, bare = (u) => String(u).replace(/#(?![/!]).*$/, '');
+    return !!t && !t.isClosed() && bare(t.url()) === bare(url);
+  }
+
+  /** How much longer (ms) a page read again from the address of the open tab may need to become what the tab is: the time the tab took from its load
+   *  to its last change, less the time the page has had; 3 s at most, 1.2 s after an action in the tab (its last change is then the caller's).
+   *  whole: that was all the time it took. Changes inside frames and shadow roots are not recorded: there the age of the tab counts. */
+  async timeAsTab(page) {
+    const [tab, now] = await Promise.all([this.page, page].map((p) => within(p.evaluate(() => {
+      const load = performance.getEntriesByType('navigation')[0]?.loadEventEnd || 0;
+      return { had: performance.now() - load, took: Math.max(0, (window.__cbMut || 0) - load),
+        nested: !!document.querySelector('iframe,frame') || [...document.querySelectorAll('*')].some((e) => e.shadowRoot) };
+    }), 3000).catch(() => null)));
+    if (!tab || !now) return { ms: 1200, whole: false };
+    const need = Math.max(0, (tab.nested ? tab.had : tab.took) + 500 - now.had), most = this.actedOn(this.page.url()) ? 1200 : 3000;
+    return { ms: Math.min(need, most), whole: need <= most };
+  }
+
+  /** The text, table, cards, find and record reads of the address of the open tab. probe(page) = what the read takes from a page: compared, never
+   *  returned. While the page waits it sends nothing (holdPage). true = the tab gives something that the page does not. */
+  async asTab(page, u, fresh, probe) {
+    if (!this.atTab(u) || this.page === page || page.isClosed() || !this.atTab(page.url())) return false;
+    const lines = (x) => (typeof x === 'string' ? x.split('\n').map((l) => noRefs(l).replace(/\s+/g, ' ').trim()).filter(Boolean) : x && typeof x === 'object' ? Object.values(x).flatMap(lines) : []);
+    const take = (p) => within(probe(p), 8000).then(lines, () => null);
+    const t0 = Date.now(), time = await this.timeAsTab(page);
+    let first = null;
+    for (;;) {
+      const tab = this.page, [want, got] = await Promise.all([take(tab), take(page)]);
+      if (!want || tab !== this.page) return false;
+      if (got) {
+        const left = got.reduce((m, l) => m.set(l, (m.get(l) || 0) + 1), new Map());
+        if (want.every((l) => { const n = left.get(l) || 0; left.set(l, n - 1); return n > 0; })) return false;
+      }
+      if (first === null) { first = want.join('\n'); await this.holdPage(page); }
+      // a tab that never stands still (a clock) is not run after
+      if (Date.now() - t0 >= Math.min(time.ms, want.join('\n') === first ? 3000 : 1200)) return !fresh || !time.whole;
+      await new Promise((ok) => setTimeout(ok, 120));
+    }
+  }
+
+  noteBlock(page, url) {
+    const at = Date.now();
+    this.blocks.push({ page, url, at });
+    if (this.blocks.length > 50) this.blocks.shift();
+    const g = page && this.guards.get(page);
+    if (g) { if (g.blocked[g.blocked.length - 1] !== url) g.blocked.push(url); g.blockedAt = at; }
+  }
+
+  /** The last navigation of this tab stopped by the allowed domains since `since` (ms), or ''. */
+  blockedSince(page, since) {
+    for (let i = this.blocks.length - 1; i >= 0; i--) {
+      const b = this.blocks[i];
+      if (b.at < since) break;
+      if (!b.page || b.page === page) return b.url;
+    }
+    return '';
+  }
+
+  async guardPage(p, { bypass = false, getOnly = false, install = bypass || getOnly } = {}) {
+    if (!p || p.isClosed()) return null;
+    let g = this.guards.get(p);
+    if (!g) {
+      if (!this.cfg.allowed.length && !install) return null;
+      g = { bypass: false, blocked: [], client: null };
+      this.guards.set(p, g);
+      // 0.5.34 (R1): whoever finds the hook being installed waits until it is active (see the else branch below)
+      let ready;
+      g.ready = new Promise((ok, ko) => { ready = { ok, ko }; });
+      g.ready.catch(() => {});
+      try {
+        const client = g.client = await p.context().newCDPSession(p);
+        client.on('Fetch.requestPaused', ({ requestId, request, resourceType }) => {
+          let out;
+          if (resourceType !== 'Document') {
+            // only in a page opened for a check (CHECK_TYPES): what it would send by a way that checkPage does not see (a worker) waits
+            // unanswered and goes with the tab
+            if (g.getOnly && !/^(GET|HEAD|OPTIONS)$/i.test(request.method)) { g.held = true; return; }
+            out = client.send('Fetch.continueRequest', { requestId });
+          } else if (g.quiet) {
+            // and it stays where it is, with its frames
+            if (request.method !== 'GET') g.stopped = true;
+            out = client.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
+          } else if (/^https?:/i.test(request.url) && !this.allowedUrl(request.url)) {
+            this.noteBlock(p, request.url);
+            out = client.send('Fetch.failRequest', { requestId, errorReason: 'BlockedByClient' });
+          } else if (g.getOnly && request.method !== 'GET') {
+            // a page that submits its own form while it is only being checked: the request is not sent, the page stays as it is
+            g.stopped = true;
+            out = client.send('Fetch.failRequest', { requestId, errorReason: 'Aborted' });
+          } else if (g.bypass && request.method === 'GET') {
+            const headers = Object.entries(request.headers || {}).filter(([k]) => !/^(cache-control|pragma)$/i.test(k)).map(([name, value]) => ({ name, value: String(value) }));
+            headers.push({ name: 'Cache-Control', value: 'no-cache' }, { name: 'Pragma', value: 'no-cache' });
+            out = client.send('Fetch.continueRequest', { requestId, headers });
+          } else out = client.send('Fetch.continueRequest', { requestId });
+          out.catch(() => {});
+        });
+        await client.send('Fetch.enable', { patterns: [{ urlPattern: '*', resourceType: 'Document', requestStage: 'Request' }] });
+        // 0.5.34 (Codex, 21/12): in the user's Chrome a registered service worker could answer the tab's navigations out of the
+        // hook's sight: while the hook is on, the tab's requests skip service workers (released with the hook)
+        // (the bypass is effective only with the Network domain enabled on this session; no body is kept). The hook counts
+        // as active only once the bypass is on (ottava revisione): an error leaves the tab unchecked.
+        if (this.cfg.allowed.length) {
+          await client.send('Network.enable', { maxTotalBufferSize: 0, maxResourceBufferSize: 0 });
+          await client.send('Network.setBypassServiceWorker', { bypass: true });
+        }
+        g.active = true;
+        ready.ok();
+      } catch (e) {
+        ready.ko(e);
+        if (this.guards.get(p) === g) this.guards.delete(p);
+        if (this.cfg.allowed.length) throw e;
+        return null;
+      }
+    } else if (g.ready) {
+      // a tab hooked by the context listener (hook) and then by its reader: the reader starts only once the hook is active
+      try { await g.ready; } catch (e) { if (this.cfg.allowed.length) throw e; return null; }
+    }
+    if (getOnly && !g.getOnly) await this.widen(g);
+    g.bypass = !!bypass;
+    g.getOnly = !!getOnly;
+    g.stopped = g.held = false;
+    return g;
+  }
+
+  /** 0.5.34: a page of the laboratory (loadReadPage watch or getOnly) has been copied and stays open to see whether a text appears: from now on
+   *  it only reads and does not move, nor do its frames; what it loads with GET goes on. false = it cannot be kept so, and is closed. */
+  async holdPage(p) {
+    const g = this.guards.get(p);
+    if (!g?.active || !this.readers.has(p)) return false;
+    try {
+      if (!g.getOnly) {
+        g.getOnly = true;
+        await within(this.widen(g), 3000);
+        p.on('popup', (w) => { w.close().catch(() => {}); });
+      }
+      g.quiet = true;
+      const hush = () => { window.__cbQuiet = true; };
+      await p.addInitScript(hush);
+      const done = await Promise.all(p.frames().map((f) => within(f.evaluate(hush), 3000).then(() => true, () => f.isDetached())));
+      return done.every(Boolean);
+    } catch { return false; }
+  }
+
+  /** What a page that only reads could send passes through its hook too (CHECK_TYPES). */
+  widen(g) {
+    return g.client.send('Fetch.enable', { patterns: CHECK_TYPES.map((resourceType) => ({ urlPattern: '*', resourceType, requestStage: 'Request' })) });
+  }
+
+  async unguard(p) {
+    const g = p && this.guards.get(p);
+    if (!g) return;
+    // 0.5.34 (R1): a background tab of Colibri (a read, a group, a search) keeps its hook until it is closed. The context
+    // listener hooks it before bgPage marks it, so a call that ends while the read runs must not release it.
+    if (this.inUse.has(p) || this.recovering.has(p)) return;
+    this.guards.delete(p);
+    // bounded (ottava revisione): a tab that crashed, or one of a connection made again, may never answer; the end of the
+    // call does not wait for those (nona revisione, N5), the release still runs
+    const release = async () => {
+      if (g.ready) await within(g.ready, 3000).catch(() => {});
+      if (g.client) await within(g.client.send('Fetch.disable'), 2000).catch(() => {});
+      if (g.client) await within(g.client.detach(), 2000).catch(() => {});
+    };
+    if (p.isClosed() || this.crashed.has(p) || p.context() !== this.ctx) release().catch(() => {});
+    else await release();
+  }
+
+  /** In the user's own Chrome the hook lives only while Colibri drives the tab; in its own browser it stays. */
+  /** 0.5.34: the context route follows guardDepth; install and release run one after the other, each looking at the depth
+   *  when it runs, so a call that starts while another is being released always ends up with the route. */
+  routeSync() {
+    this.routeOp = (this.routeOp || Promise.resolve()).then(async () => {
+      const want = this.guardDepth > 0 && this.cfg.allowed.length && this.cfg.mode !== 'launch' && this.ctx;
+      if (want && this.routed !== this.ctx) {
+        if (this.routed) { const r = this.routed; this.routed = null; await within(r.unroute('**/*', this.routeGuard), 3000).catch(() => {}); }
+        if (await this.ctx.route('**/*', this.routeGuard).then(() => true, () => false)) this.routed = this.ctx;
+      } else if (!want && this.routed) {
+        const r = this.routed;
+        this.routed = null;
+        await within(r.unroute('**/*', this.routeGuard), 3000).catch(() => {});
+      }
+    }).catch(() => {});
+    return this.routeOp;
+  }
+
+  async guardWhile(fn, { fresh = false } = {}) {
+    if (!this.cfg.allowed.length && !fresh) return fn();
+    // the depth goes up before any wait: a call being released at the same time sees it and leaves hook and route in place
+    if (!this.guardDepth) this.callStart = Date.now();
+    this.guardDepth = (this.guardDepth || 0) + 1;
+    let p = null, g = null, before = 0;
+    try {
+      p = await this.ensure();
+      // fresh: the hook is installed even without allowed domains; openTab turns the bypass on for its navigation only
+      g = await this.guardPage(p, { bypass: fresh });
+      if (g) g.bypass = false;
+      before = g ? g.blocked.length : 0;
+      // 0.5.34 (N11): in the user's Chrome the starting tab of every call is released when the outermost call ends, also when
+      // two calls overlap (a list of tabs during an action)
+      if (g && this.cfg.mode !== 'launch') this.callGuarded.add(p);
+      await this.routeSync();
+      const out = await fn();
+      const gone = g ? g.blocked.slice(before) : [];
+      if (gone.length && typeof out === 'string') {
+        const hosts = [...new Set(gone.map(hostOf))].join(', ');
+        return out + '\n' + (this.cfg.readEnglish ? `[navigation to ${hosts} blocked: outside the allowed domains (${this.cfg.allowed.join(', ')}); no request was sent there]`
+          : `[navigazione verso ${hosts} bloccata: fuori dai domini consentiti (${this.cfg.allowed.join(', ')}); nessuna richiesta inviata]`);
+      }
+      return out;
+    } finally {
+      // nested calls (a task's "before" steps) keep the hook until the outer one ends; a call that starts during the release
+      // takes over the tabs not yet released
+      if (--this.guardDepth === 0 && (this.cfg.mode !== 'launch' || !this.cfg.allowed.length)) {
+        const tabs = [...new Set([p, this.page, ...this.callGuarded])].filter(Boolean);
+        this.callGuarded.clear();
+        for (let k = 0; k < tabs.length; k++) {
+          if (this.guardDepth) { for (const t of tabs.slice(k)) this.callGuarded.add(t); break; }
+          await this.unguard(tabs[k]);
+        }
+        await this.routeSync();
+      }
+    }
+  }
+
+  outsideError(from, to, how = 'redirect') {
+    const nav = how === 'navigation';
+    const same = hostOf(from) === hostOf(to);
+    const e = new Error(same ? (this.cfg.readEnglish
+      ? `${hostOf(to)} is outside the allowed domains (${this.cfg.allowed.join(', ')}): not read, no request was sent to it`
+      : `${hostOf(to)} e' fuori dai domini consentiti (${this.cfg.allowed.join(', ')}): non letto, nessuna richiesta inviata`) : this.cfg.readEnglish
+      ? `${nav ? 'Navigation' : 'Redirect'} from ${hostOf(from)} to ${hostOf(to)} ${nav ? 'blocked' : 'not followed'}: ${hostOf(to)} is outside the allowed domains (${this.cfg.allowed.join(', ')}); no request was sent to it`
+      : `${nav ? 'Navigazione' : 'Redirect'} da ${hostOf(from)} a ${hostOf(to)} ${nav ? 'bloccata' : 'non seguito'}: ${hostOf(to)} e' fuori dai domini consentiti (${this.cfg.allowed.join(', ')}); nessuna richiesta inviata`);
+    e.outside = true;
+    return e;
+  }
+
+  refusedText(status, url, retryAfter) {
+    const host = hostOf(url);
+    const ra = String(retryAfter || '').trim();
+    const wait = ra ? (/^\d+$/.test(ra) ? ra + ' s' : ra) : '';
+    if (this.cfg.readEnglish) return status === 429
+      ? `HTTP 429 at ${host}: rate limit set by the site${wait ? '; Retry-After: ' + wait : ''}; Colibri did not retry. Wait before reading ${host} again.`
+      : `HTTP ${status} at ${host}: the site refused access${wait ? ' (Retry-After: ' + wait + ')' : ''}; Colibri did not retry.`;
+    return status === 429
+      ? `HTTP 429 da ${host}: limite di richieste impostato dal sito${wait ? '; Retry-After: ' + wait : ''}; Colibri non ha riprovato. Attendi prima di rileggere ${host}.`
+      : `HTTP ${status} da ${host}: accesso rifiutato dal sito${wait ? ' (Retry-After: ' + wait + ')' : ''}; Colibri non ha riprovato.`;
+  }
+
+  refusedError(status, url, retryAfter) {
+    const e = new Error(this.refusedText(status, url, retryAfter));
+    e.refused = status;
+    return e;
+  }
+
+  // 0.5.34: a redirect loop or a chain longer than 10 hops stops the read (no second attempt in another mode)
+  redirectError(kind, from, at, requests) {
+    const en = this.cfg.readEnglish;
+    // 0.5.34: the address of a loop is shown without query and fragment (they may carry tokens)
+    at = bareUrl(at);
+    const e = new Error(kind === 'loop'
+      ? (en ? `Redirect loop at ${at} (stopped after ${requests} requests)` : `Ciclo di redirect su ${at} (fermato dopo ${requests} richieste)`)
+      : kind === 'browser'
+        ? (en ? `Redirect loop or too many redirects at ${hostOf(from)}: the browser stopped after 20 hops; the page was not read`
+          : `Ciclo di redirect o troppi redirect su ${hostOf(from)}: il browser si è fermato dopo 20 passaggi; la pagina non è stata letta`)
+        : (en ? `More than 10 redirects from ${from} (stopped)` : `Più di 10 redirect da ${from} (fermato)`));
+    e.redirect = kind;
+    return e;
+  }
+
   allowedUrl(u) {
     if (!this.cfg.allowed.length) return true;
     try {
@@ -692,7 +1531,7 @@ export class Session {
   async collect(o = {}) {
     const page = await this.ensure();
     const main = page.mainFrame();
-    const out = { items: [], regions: [], alerts: [], modal: '', captcha: false, login: false, total: 0, meta: null, ngroups: 0 };
+    const out = { en:this.cfg.readEnglish, items: [], regions: [], alerts: [], modal: '', captcha: false, login: false, total: 0, meta: null, ngroups: 0 };
     for (const f of page.frames()) {
       if (f.isDetached()) continue;
       const isMain = f === main;
@@ -712,7 +1551,7 @@ export class Session {
       let r;
       for (let attempt = 0; attempt < 2 && !r; attempt++) {
         try {
-          const arg = { prefix: this.framePrefix(f), start: this.idN, json: true, areas: !!o.areas };
+          const arg = { prefix: this.framePrefix(f), start: this.idN, json: true, areas: !!o.areas, visualDoc:isMain && o.visualDoc, en:this.cfg.readEnglish };
           r = JSON.parse(isMain ? await evalIn(f, P.collectInPage, arg, 15000) : await evalIn(f, P.collectInPage, arg, 4000));
         } catch (e) {
           if (!isMain) break;
@@ -735,7 +1574,12 @@ export class Session {
       for (const a of r.alerts) if (!out.alerts.includes(a)) out.alerts.push(a);
       if (isMain) {
         out.meta = r.meta;
+        out.swatches = r.swatches;
+        out.progressCount = r.progressCount || 0;
+        if (out.progressCount && !r.captcha && !r.login) this.markInteraction(page);
         out.mut = r.mut;
+        out.revision = r.revision;
+        out.originTime = r.originTime;
         out.url = page.url();
         out.nframes = page.frames().length;
       }
@@ -773,7 +1617,7 @@ export class Session {
   }
 
   tabs() {
-    return this.ctx ? this.ctx.pages().filter((p) => !p.isClosed()).length : 1;
+    return this.ctx ? this.ctx.pages().filter((p) => !p.isClosed() && !this.inUse.has(p)).length : 1;
   }
 
   remember(snap) {
@@ -782,30 +1626,74 @@ export class Session {
 
   /**
    * Attende che la pagina sia stabile: documento caricato, DOM fermo da quietMs,
-   * nessuna richiesta di rete in corso (escluse quelle aperte da >4 s), almeno minMs
+   * nessuna richiesta di rete in corso (escluse quelle aperte da >8 s), almeno minMs
    * trascorsi (per intercettare navigazioni ritardate dopo un clic), massimo maxMs.
    */
-  async settle(page, maxMs = 2500, quietMs = 150, minMs = 0) {
+  async settle(page, maxMs = 2500, quietMs = 150, minMs = 0, previousHeight = 0, initial = false) {
     const t0 = Date.now();
     const net = this.net.get(page);
+    const repeatedDetail = initial && this.recycled.has(page) && this.internal.has(page) &&
+      !this.privatePages.has(page) && !net?.refused;
     let navWaits = 0;
+    let pendingSince = 0;
     while (Date.now() - t0 < maxMs) {
       let st;
       try {
-        st = await evalIn(page.mainFrame(), (spin) => {
+        st = await evalIn(page.mainFrame(), ({ spin, height, initial, repeatedDetail }) => {
           let s = 0;
           // indicatori di caricamento visibili (SPA che caricano i risultati dopo la risposta di rete)
           if (spin)
             for (const e of document.querySelectorAll('[aria-busy=true],[role=progressbar]:not([aria-valuenow]),.spinner,.loading,.loader,[class*="spinner" i],[class*="loading-indicator" i],[class*="skeleton" i]')) {
               const r = e.getBoundingClientRect();
               if (r.width < 6 || r.height < 6 || r.bottom < 0 || r.top > innerHeight) continue;
+              // a picture that waits for its lazy load carries such a class too: it holds back no text
+              if (e.localName === 'img' && r.width >= 100 && r.height >= 100 && (e.dataset.src || e.dataset.srcset || e.dataset.lazySrc || e.dataset.original)) continue;
               const cs = getComputedStyle(e);
               if (cs.visibility === 'hidden' || cs.display === 'none' || +cs.opacity < 0.1) continue;
+              if (e.checkVisibility && !e.checkVisibility({ opacityProperty: true, visibilityProperty: true })) continue;
               s = 1;
               break;
             }
-          return { m: window.__cbMut ? performance.now() - window.__cbMut : 1e9, r: document.readyState, s };
-        }, maxMs >= 4000, 3000);
+          // A short, script-driven loading screen may have no spinner or
+          // pending request. Apply the existing bounded spinner wait only
+          // when a visible line is entirely a loading status.
+          if (!s && initial && spin && document.scripts.length && document.body &&
+              document.body.childElementCount<20 && !document.querySelector('input,button,table,iframe,dialog[open]')) {
+            const status=document.body.innerText.trim();
+            if (status.length<160 && /^(?:loading|caricamento)(?:\.{1,3}|…)?[ \t]*$/im.test(status)) s=1;
+          }
+          const m = window.__cbMut ? performance.now() - window.__cbMut : 1e9;
+          // Solo per la prima apertura di un documento già popolato. I passi,
+          // le attese esplicite e le pagine ancora in costruzione restano invariati.
+          // Repeated same-origin background reads only. A complete detail can
+          // have other articles with cart buttons below it. Require a single
+          // primary heading and a populated specification table in its scope.
+          const primary = repeatedDetail && m>=200 && document.readyState==='complete' &&
+            document.querySelectorAll('h1').length===1 && document.querySelector('h1').closest('article,[itemtype$="/Product"]');
+          const detail = !!primary && primary.getClientRects().length>0 &&
+            !document.querySelector('input,textarea,select,[contenteditable],[aria-live],.loading,[data-loading=true],#results,[id$="placeholder" i]') &&
+            !Array.from(document.scripts).some(s=>!s.src && /\b(?:setTimeout|setInterval|fetch|XMLHttpRequest)\b/.test(s.textContent)) &&
+            !!primary.querySelector('.availability,[itemprop=availability],.stock') &&
+            !!primary.querySelector('table tr:nth-child(3) td') &&
+            ![...primary.querySelectorAll('table td')].some(cell=>!cell.textContent.trim());
+          const populated = initial && !s && m >= 80 && document.readyState === 'complete' &&
+            document.fonts?.status !== 'loading' && (document.links.length >= 16 || detail) &&
+            document.querySelector('h1,main,article') &&
+            !document.querySelector('meta[http-equiv="refresh" i],iframe,[aria-busy=true],input[type=password],dialog[open]') &&
+            !!document.querySelector('table tr:nth-child(3),article,main p,section p');
+          const fixed = populated && !document.scripts.length &&
+            !document.querySelector('form,input,button,select,textarea,[contenteditable],[onload],svg[onbegin],object,embed') &&
+            !document.getAnimations().some(a => a.playState === 'running');
+          // A timer can populate an empty result container long after network quiet.
+          const slots = 'main:empty,[role=main]:empty,[id$="placeholder" i],#results,[data-loading=true]';
+          const pending = initial && document.scripts.length && !populated && !s &&
+            document.body && document.querySelector(slots) &&
+            document.body.innerText.trim().length<260 &&
+            !document.querySelector('input[type=password],dialog[open],iframe') &&
+            [...document.querySelectorAll(slots)]
+              .some(e=>!e.innerText.trim() && e.getClientRects().length && !e.closest('[hidden],[aria-hidden=true]'));
+          return { pending:!!pending, m, r: document.readyState, s, populated: !!populated, fixed, detail, grew: height > 0 && document.documentElement.scrollHeight > height + 4 };
+        }, { spin: maxMs >= 4000, height: previousHeight, initial, repeatedDetail }, 3000);
       } catch (e) {
         if (page.isClosed() || navWaits++ > 3) return;
         try {
@@ -815,15 +1703,39 @@ export class Session {
       }
       const now = Date.now();
       let busy = 0;
-      if (net) for (const t of net.values()) if (now - t < 8000) busy++;
+      if (net) for (const [req, t] of net) {
+        if (now - t >= 8000) continue;
+        // A worker loaded from a local blob can stay pending for the life of a
+        // media player. Only discount it once the initial document is ready.
+        if (initial && st.r === 'complete' && now - t >= 600 &&
+            req.resourceType() === 'script' && req.url().startsWith('blob:')) continue;
+        busy++;
+      }
       // uno spinner sempre visibile (decorativo) non deve bloccare oltre 6 s
       const spinning = st.s && now - t0 < 6000;
+      if (st.pending) {
+        pendingSince ||= now;
+        maxMs = Math.max(maxMs, 11500);
+        this.delayed.set(page, 'Content pending. Retry on the current tab.');
+        await sleep(160);
+        continue;
+      }
+      if (pendingSince) {
+        if (now-t0>=600) this.delayed.set(page, 'Content loaded after '+((now-t0)/1000).toFixed(1)+'s');
+        else this.delayed.delete(page);
+        pendingSince = 0;
+      }
       // pagine che si ricaricano da sole subito dopo il caricamento (controlli anti-bot, redirect JS): si aspetta il documento nuovo
       const justNav = now - (this.navAt.get(page) || 0) < 350;
       // SPA: la risposta arriva e il DOM si aggiorna un attimo dopo (setState, rAF): dopo una richiesta innescata
       // durante l'attesa si aspetta una breve quiete di rete (NET_QUIET), oltre a quella del DOM
       const netQuiet = !net || !net.last || net.last < t0 - NET_QUIET || now - net.last >= NET_QUIET;
-      if (now - t0 >= minMs && st.r !== 'loading' && st.m >= quietMs && busy === 0 && netQuiet && !spinning && !justNav) return true;
+      const idleMs = st.detail ? 200 : st.fixed ? 80 : 150;
+      if (st.populated && !(st.detail && net?.refused) && st.m >= idleMs && !busy && netQuiet && now - t0 >= idleMs && (!net?.last || now - net.last >= idleMs)) {
+        this.navAt.delete(page);
+        return true;
+      }
+      if ((st.grew || now - t0 >= minMs) && st.r !== 'loading' && st.m >= quietMs && busy === 0 && netQuiet && !spinning && !justNav) return true;
       await new Promise((r) => setTimeout(r, 40));
     }
     return false;
@@ -879,7 +1791,7 @@ export class Session {
    * come una persona; quando smette di crescere si prova un pulsante "Load more" / "Mostra altri" in vista.
    * Si ferma dopo due giri senza crescita, 60 giri o 90 s.
    */
-  async scrollAll(page) {
+  async scrollAll(page, deadline = Date.now() + 90000) {
     const t0 = Date.now();
     const size = () => page.evaluate(() => ({ h: document.documentElement.scrollHeight, n: document.getElementsByTagName('*').length })).catch(() => ({ h: 0, n: 0 }));
     // conteggio per tag.classe: alla fine si dice quanti elementi ripetuti (schede, citazioni, prodotti) ci sono
@@ -909,25 +1821,110 @@ export class Session {
           };
           const depth = (e) => { let d = 0; for (let a = e; a; a = a.parentElement) d++; return d; };
           const top = inc.map((k) => [k, score(k)]).sort((a, b) => b[1] - a[1] || depth(all[a[0]][0]) - depth(all[b[0]][0]));
-          return { sel: top[0][0], n: m[top[0][0]] };
+          const sel = top[0][0];
+          const elements = all[sel];
+          const last = elements.at(-1).innerText?.replace(/\s+/g,' ').trim();
+          return { sel, n: elements.length, last: last?.length <= 96 ? last : '' };
         }, start)
         .catch(() => null);
+    const refusal = async () => {
+      const status = this.net?.get(page)?.refused;
+      if (status) return 'HTTP '+status;
+      const ch = await this.challenge(page);
+      if (ch?.block || ch?.err) return ch.kind || 'verification';
+    };
     const cls0 = await classes(null);
     const start = await size();
+    // 0.5.32 (d2): lines of text seen so far. A feed that drops its first items while adding new ones keeps the same height and
+    // element count: a batch of new lines (10 or more: a ticker or a clock adds a few) is progress too, and lines that are gone
+    // at the end say the page did not keep everything
+    const lines = () => page.evaluate(() => (document.body ? document.body.innerText : '').split('\n').map((x) => x.trim()).filter((x) => x.length > 1).slice(0, 30000)).then((x) => (Array.isArray(x) ? x : [])).catch(() => []);
+    const seen = new Set(await lines());
+    // 0.5.32 (d5): with the DOM lab, list items the page removes while loading more are recorded (detached copies), so that a
+    // later browse_read with js on this tab sees the whole list in its copy. Any later change to that list drops the records.
+    if (this.cfg?.lab) await page.evaluate(() => {
+      const R = window.__cbRemoved || (window.__cbRemoved = { list: [], size: 0, frozen: false });
+      R.frozen = false;
+      if (window.__cbRemovedObs) return;
+      window.__cbRemovedObs = new MutationObserver((muts) => {
+        for (const m of muts) {
+          if (R.frozen) {
+            if (R.list.some((r) => r.parent === m.target)) R.list = R.list.filter((r) => r.parent !== m.target);
+            continue;
+          }
+          for (const node of m.removedNodes) {
+            if (node.nodeType !== 1 || !m.target.isConnected || /^(script|style|template|link|meta|noscript)$/i.test(node.localName)) continue;
+            const t = (node.textContent || '').trim();
+            if (t.length < 2 || R.size + t.length > 3e6 || R.list.length >= 5000) continue;
+            R.list.push({ parent: m.target, node: node.cloneNode(true) });
+            R.size += t.length;
+          }
+        }
+      });
+      window.__cbRemovedObs.observe(document.body || document.documentElement, { childList: true, subtree: true });
+      // only items like the ones the list still holds (same tag and class as 3 or more current children), not spinners or
+      // placeholders, and not the text of an item still there; returns [parent, [copies…]] pairs, oldest first
+      window.__cbRestoreSet = () => {
+        const sig = (e) => e.localName + '|' + (e.getAttribute('class') || '');
+        const norm = (e) => (e.textContent || '').replace(/\s+/g, ' ').trim();
+        const byParent = new Map();
+        for (const r of R.list) if (r.parent.isConnected) (byParent.get(r.parent) || byParent.set(r.parent, []).get(r.parent)).push(r.node);
+        const out = [];
+        for (const [p, nodes] of byParent) {
+          const count = new Map();
+          for (const k of p.children) count.set(sig(k), (count.get(sig(k)) || 0) + 1);
+          const texts = new Set([...p.children].map(norm));
+          const keep = [];
+          for (const n of nodes) {
+            if ((count.get(sig(n)) || 0) < 3) continue;
+            const t = norm(n);
+            if (texts.has(t)) continue;
+            texts.add(t);
+            keep.push(n);
+          }
+          if (keep.length) out.push([p, keep]);
+        }
+        return out;
+      };
+      window.__cbRestorable = () => window.__cbRestoreSet().reduce((a, x) => a + x[1].length, 0);
+    }).catch(() => {});
     let last = start;
     let rounds = 0;
     let idle = 0;
+    let slowest = 0;
     let more = 0;
     let cap = '';
     while (true) {
       if (rounds >= 60) { cap = '60 giri'; break; }
-      if (Date.now() - t0 > 90000) { cap = '90 s'; break; }
+      // Margine per un ultimo giro, il riepilogo e la risposta MCP.
+      if (Date.now() + 9000 >= deadline) { cap = 'limite di tempo'; break; }
+      const blocked = await refusal();
+      if (blocked) return { block: 'scroll stopped ('+blocked+'). Do not retry.' };
       rounds++;
+      // 0.5.32 (d7): while the page is growing, the next round starts as soon as the page has changed and is quiet for 100 ms
+      // (DOM revision polled every 100 ms, up to 2 s or 2× the slowest change seen; the idle round after it still waits
+      // at least 1.2 s), instead of at least 500 ms + settle
+      const rev = () => page.evaluate(() => window.__cbRevision ?? -1).catch(() => -1);
+      const rev0 = idle ? -1 : await rev();
+      const t1 = Date.now();
       await page.evaluate(() => window.scrollTo(0, document.documentElement.scrollHeight)).catch(() => {});
       await page.mouse.wheel(0, 200).catch(() => {});
-      await this.settle(page, idle ? 3000 : 2000, 120, idle ? 1200 : 500);
+      let moved = false;
+      if (rev0 >= 0) {
+        const lim = t1 + (slowest ? Math.min(2000, Math.max(600, slowest * 2)) : 2000);
+        while (Date.now() < lim) {
+          await new Promise((r) => setTimeout(r, 100));
+          if ((await rev()) !== rev0) { moved = true; break; }
+        }
+      }
+      if (moved) {
+        slowest = Math.max(slowest, Date.now() - t1);
+        await this.settle(page, 1500, 100, 0, last.h);
+      } else if (rev0 < 0) await this.settle(page, idle ? 3000 : 2000, 120, idle ? 1200 : 500, last.h);
       const now = await size();
-      if (now.h > last.h + 4 || now.n > last.n + 3) {
+      let fresh = 0;
+      for (const l of await lines()) if (!seen.has(l) && seen.size < 200000) { seen.add(l); fresh++; }
+      if (now.h > last.h + 4 || now.n > last.n + 3 || fresh >= 10) {
         last = now;
         idle = 0;
         continue;
@@ -951,10 +1948,21 @@ export class Session {
         })
         .catch(() => null);
       const el = btn && btn.asElement();
-      if (el && more < 40) {
+      if (el && (more >= 40 || Date.now() + 7500 >= deadline)) {
+        cap = more >= 40 ? '40 clic' : 'limite di tempo';
+        await btn.dispose().catch(() => {});
+        break;
+      }
+      if (el) {
+        const blocked = await refusal();
+        if (blocked) {
+          await btn.dispose().catch(() => {});
+          return { block: 'scroll stopped ('+blocked+'). Do not retry.' };
+        }
         more++;
         await el.click({ timeout: 3000 }).catch(() => {});
-        await this.settle(page, 3000, 120, 500);
+        await btn.dispose().catch(() => {});
+        await this.settle(page, 3000, 120, 500, last.h);
         const now2 = await size();
         if (now2.h > last.h + 4 || now2.n > last.n + 3) {
           last = now2;
@@ -962,19 +1970,41 @@ export class Session {
           continue;
         }
       }
-      if (++idle >= 2) break;
+      if (btn && !el) await btn.dispose().catch(() => {});
+      if (++idle >= 2) {
+        const blocked = await refusal();
+        if (blocked) return { block: 'scroll stopped ('+blocked+'). Do not retry.' };
+        break;
+      }
     }
     const k = (h) => (h >= 10000 ? (h / 1000).toFixed(1) + 'k' : String(h));
     const s = ((Date.now() - t0) / 1000).toFixed(1);
-    const grew = last.h > start.h + 4 || last.n > start.n + 3;
+    const present = new Set(await lines());
+    const dropped = [...seen].filter((l) => !present.has(l)).length;
+    const grew = last.h > start.h + 4 || last.n > start.n + 3 || dropped >= 10;
     const rep = grew && cls0 ? await classes(cls0) : null;
+    const kept = this.cfg?.lab ? await page.evaluate(() => {
+      const R = window.__cbRemoved;
+      if (!R) return 0;
+      R.frozen = true;
+      return window.__cbRestorable ? window.__cbRestorable() : 0;
+    }).catch(() => 0) : 0;
+    const lost = dropped >= 10 ? (this.cfg?.readEnglish
+      ? ` · the page removed ${dropped} earlier lines while loading more (it keeps only the latest items)` + (kept ? `: browse_read with js on this tab (no url) still sees them, ${kept} removed items are put back in its copy (marked data-cb-restored)` : this.cfg.lab ? ': to collect every item use browse_read with url, js and scroll:true (it reopens the page and reads while scrolling)' : ': read while scrolling, in parts')
+      : ` · la pagina ha rimosso ${dropped} righe precedenti caricando le nuove (tiene solo gli ultimi elementi)` + (kept ? `: browse_read con js su questa scheda (senza url) li vede ancora, ${kept} elementi rimossi rimessi nella sua copia (data-cb-restored)` : this.cfg.lab ? ': per raccoglierli tutti usa browse_read con url, js e scroll:true (riapre la pagina e legge mentre scorre)' : ': leggi a pezzi mentre scorri')) : '';
     return {
+      partial: !!cap,
       note:
-        (grew ? `caricato fino in fondo: altezza ${k(start.h)} -> ${k(last.h)} px` : `la pagina non cresce scorrendo (altezza ${k(last.h)} px)`) +
-        ` in ${rounds} giri, ${s} s` +
-        (more ? `, ${more} clic su "carica altri"` : '') +
-        (rep ? `; ${rep.n} elementi ripetuti "${rep.sel}" (read con selector:"${rep.sel.replace(/^[a-z0-9]+(?=\.)/, '')}")` : '') +
-        (cap ? ` · fermato dopo ${cap}: la pagina cresce ancora, ripeti scroll:"all" per continuare` : ''),
+        // 0.5.31: English for the model when the English messages are on
+        (this.cfg?.readEnglish
+          ? (cap ? `partial list: height ${k(last.h)} px` : grew ? `loaded to the end: height ${k(start.h)} -> ${k(last.h)} px` : `the page does not grow when scrolled (height ${k(last.h)} px)`) +
+            ` in ${rounds} rounds, ${s} s` + (more ? `, ${more} clicks on "load more"` : '') +
+            (rep ? `; ${rep.n} repeated elements "${rep.sel}" (read with selector:"${rep.sel.replace(/^[a-z0-9]+(?=\.)/, '')}")` : '') +
+            (rep?.last ? ' · last: '+rep.last : '') + (cap ? ` · stopped (${cap}): repeat scroll:"all" to continue` : '') + lost
+          : (cap ? `elenco parziale: altezza ${k(last.h)} px` : grew ? `caricato fino in fondo: altezza ${k(start.h)} -> ${k(last.h)} px` : `la pagina non cresce scorrendo (altezza ${k(last.h)} px)`) +
+            ` in ${rounds} giri, ${s} s` + (more ? `, ${more} clic su "carica altri"` : '') +
+            (rep ? `; ${rep.n} elementi ripetuti "${rep.sel}" (read con selector:"${rep.sel.replace(/^[a-z0-9]+(?=\.)/, '')}")` : '') +
+            (rep?.last ? ' · last: '+rep.last : '') + (cap ? ` · stop (${cap}): ripeti scroll:"all" per continuare` : '') + lost),
     };
   }
 
@@ -1046,13 +2076,19 @@ export class Session {
   }
 
   // ---------- tool: open ----------
-  async open(url, { rows, filter, search } = {}) {
+  async open(url, o = {}) {
+    return this.guardWhile(() => this.openTab(url, o), { fresh: !!o.fresh });
+  }
+
+  async openTab(url, { rows, filter, search, fresh } = {}) {
+    this.actionWindow.clear();
+    this.opened = null;
     this.plan = null; // pagina nuova: un blocco interrotto non ha piu' senso
     let page = await this.ensure();
     const u = this.checkUrl(url, { strip: true });
     let resp = null;
     try {
-      ({ page, resp } = await this.nav(page, u));
+      ({ page, resp } = await this.navTo(page, u, fresh));
     } catch (e) {
       // link a un file (PDF, CSV...): Chrome lo scarica invece di aprirlo
       if (!/download is starting/i.test(String(e && e.message))) throw e;
@@ -1060,7 +2096,13 @@ export class Session {
       if (this.pending.size) await Promise.race([Promise.all([...this.pending]), new Promise((r) => setTimeout(r, 30000))]);
       return ['il link scarica un file', ...this.events.splice(0)].join('\n');
     }
-    await this.settle(page, 8000, 250, 300);
+    await this.settle(page, 8000, 250, 300, 0, resp?.status() === 200 && !search);
+    // 0.5.34: the page then left for an excluded host (script, meta refresh) and the browser shows its error page: say so,
+    // never return that error page as the content
+    if (/^chrome-error:/.test(page.url())) {
+      const b = this.blockedSince(page, this.callStart || 0);
+      if (b) throw this.outsideError(u, b, 'navigation');
+    }
     const g = await this.humanGate(page);
     page = g.page;
     const ck = await this.dismissCookies(page);
@@ -1069,6 +2111,7 @@ export class Session {
     if (search && !g.stuck) {
       sr = await this.siteSearch(page, String(search));
       page = this.page;
+      if (!sr.err && page.url() === u) { this.markInteraction(page); this.typed.set(page, u); }
     }
     let snap = await this.collect();
     // pagina ancora vuota (contenuto disegnato tardi, pagina che si ricarica da sola): un'altra breve attesa
@@ -1079,7 +2122,14 @@ export class Session {
     this.remember(snap);
     this.stats.observations++;
     let txt = renderView(snap, { url: page.url(), tabs: this.tabs(), max: this.cfg.maxItems, rows, filter });
+    if (snap.progressCount && !snap.captcha && !snap.login)
+      txt += '\n'+snap.progressCount+' progress bars. browse_read mode:"progress" waits on this tab.';
     if (filter && rows !== false) txt += await this.filterText(page, snap, filter);
+    if (snap.meta && !sr && !g.stuck && !snap.captcha && !snap.login &&
+        (/\binfinite[ -]?scroll|scorrimento infinito/i.test(snap.meta.title+' '+snap.meta.h1) ||
+         /\/(?:infinite[-_]?)?scroll(?:ing)?\/?$/i.test(new URL(page.url()).pathname))) {
+      txt += this.cfg.lab ? '\nInfinite list? browse_read {url, js, scroll:true} collects it in one call' : '\nInfinite list? browse_do steps:[{"scroll":"all"}]';
+    }
     if (sr) txt = (sr.err || sr.note) + '\n' + txt;
     let status = !sr && resp ? resp.status() : 0;
     // pagina di controllo che si e' ricaricata da sola con successo (428 -> 200): nessun errore da segnalare
@@ -1087,7 +2137,23 @@ export class Session {
       const now = await page.evaluate(() => { const n = performance.getEntriesByType('navigation')[0]; return (n && n.responseStatus) || 0; }).catch(() => 0);
       if (now && now < 400) status = 0;
     }
-    if (status >= 400) txt = this.badStatus(status, page.url(), snap) + '\n' + txt;
+    if (status >= 400) txt = this.badStatus(status, page.url(), snap, resp?.headers()['retry-after']) + '\n' + txt;
+    const finalUrl = page.url();
+    const searched = !!sr && !sr.err && finalUrl !== u && finalUrl === this.net.get(page)?.documentUrl &&
+      new URL(finalUrl).origin === new URL(u).origin;
+    if (finalUrl === u || searched) {
+      this.cache.delete(finalUrl);
+      this.pendingReads.delete(finalUrl);
+    }
+    if (this.cfg.mode === 'launch' && !g.stuck && !snap.captcha && !snap.login && !snap.modal &&
+        !this.privatePages.has(page) && snap.mut && Number.isInteger(snap.revision) && snap.originTime &&
+        snap.url === finalUrl && (searched || (!search && status === 200 && finalUrl === u))) {
+      // 0.5.34: the open tab answers a later read by URL only if its document may be reused (cache-policy.js)
+      const verdict = await this.policy.verdict(page);
+      if (verdict.ok) this.opened = { page, url: finalUrl, mut: snap.mut, revision: snap.revision, originTime: snap.originTime,
+        at: Date.now(), searched, stamp: verdict.stamp };
+    }
+    if (this.delayed.has(page)) txt = this.delayed.get(page)+'\n'+txt;
     if (ck) txt = `cookie: rifiutati i non necessari (${ck})\n` + txt;
     if (pop) txt = pop + '\n' + txt;
     if (g.note) txt = g.note + '\n' + txt;
@@ -1095,7 +2161,7 @@ export class Session {
     if (ev.length) txt = ev.join('\n') + '\n' + txt;
     const pdf = await page.evaluate(() => document.contentType === 'application/pdf').catch(() => false);
     if (pdf) txt = 'documento PDF: testo con browse_read mode "pdf"\n' + txt;
-    if (!this.allowedUrl(page.url())) txt = `ATTENZIONE: ${new URL(page.url()).hostname} e' fuori dai domini consentiti, le azioni sono bloccate\n` + txt;
+    if (/^https?:/.test(page.url()) && !this.allowedUrl(page.url())) txt = (this.cfg.readEnglish ? `WARNING: ${new URL(page.url()).hostname} is outside the allowed domains, actions are blocked\n` : `ATTENZIONE: ${new URL(page.url()).hostname} e' fuori dai domini consentiti, le azioni sono bloccate\n`) + txt;
     const tpl = status >= 400 || sr ? '' : this.savedFilters(page.url());
     if (tpl) txt += '\n' + tpl;
     return txt;
@@ -1113,7 +2179,8 @@ export class Session {
       const n = Math.min(await l.count().catch(() => 0), 12);
       for (let i = 0; i < n; i++) {
         const x = l.nth(i);
-        if ((await x.isVisible().catch(() => false)) && (await x.isEditable().catch(() => false))) return x;
+        if (await x.isVisible().catch(() => false) && await x.isEditable().catch(() => false) &&
+            (!this.cfg.confirmSensitive || await x.evaluate(searchField).catch(() => false))) return x;
       }
       return null;
     };
@@ -1121,15 +2188,19 @@ export class Session {
     if (!box) {
       // campo nascosto dietro l'icona della lente
       const btn = page.locator('button[aria-label*=cerc i],button[aria-label*=search i],a[aria-label*=cerc i],a[aria-label*=search i],[role=button][aria-label*=search i],[role=button][aria-label*=cerc i],button[title*=cerc i],button[title*=search i]').first();
-      if (await btn.isVisible().catch(() => false)) {
+      if (await btn.isVisible().catch(() => false) &&
+          (!this.cfg.confirmSensitive || await btn.evaluate(b => !b.form && !b.closest('form')).catch(() => false))) {
         await btn.click({ timeout: 3000 }).catch(() => {});
         await this.settle(page, 1500, 150);
         box = await visible();
       }
     }
-    if (!box) return { err: 'nessun campo di ricerca sul sito: usa browse_search con site' };
+    if (!box) return { err: this.cfg?.readEnglish ? 'no search field on the site: use browse_search with site' : 'nessun campo di ricerca sul sito: usa browse_search con site' };
     const before = page.url();
     await box.fill(q, { timeout: 5000 });
+    // Filling can replace the field or change its owning form.
+    if (this.cfg.confirmSensitive && !(await box.evaluate(searchField).catch(() => false)))
+      return { err: 'Search field changed. Inspect the form before submitting.' };
     await box.press('Enter', { timeout: 5000 });
     await page.waitForURL((x) => String(x) !== before, { timeout: 8000, waitUntil: 'commit' }).catch(() => {});
     await this.settle(page, 8000, 300, 500);
@@ -1166,7 +2237,8 @@ export class Session {
   }
 
   /** Errore HTTP: si dice subito che l'URL non e' buono e come arrivare ai risultati veri. */
-  badStatus(status, url, snap) {
+  badStatus(status, url, snap, retryAfter) {
+    if (status === 403 || status === 429) return this.refusedText(status, url, retryAfter);
     let host = '';
     let origin = '';
     try {
@@ -1222,7 +2294,8 @@ export class Session {
           if (g.note) notes.push(g.note);
           if (g.stuck) keep = true;
         }
-        rows = await page.evaluate(P.searchResultsInPage, { max: n }).catch(() => []);
+        rows = await page.evaluate(P.searchResultsInPage, { max: dom ? 60 : n }).catch(() => []);
+        rows=rows.filter(r=>safeSource(r.url)===r.url);
         // con "site": solo i risultati di quel sito (un motore che ignora site: restituisce pagine qualsiasi)
         if (dom && rows.length) {
           const on = rows.filter((r) => {
@@ -1241,7 +2314,7 @@ export class Session {
               notes.push(`${host}: nessun risultato su ${dom}, uso il motore successivo`);
               continue;
             }
-          } else rows = on;
+          } else rows = on.slice(0,n);
         }
         if (rows.length || last) {
           if (k) notes.push(`risultati da ${host}`);
@@ -1273,10 +2346,10 @@ export class Session {
     try {
       u = new URL(/^[a-z][a-z0-9+.-]*:/i.test(url) ? url : 'https://' + url);
     } catch {
-      throw new Error('URL non valido: ' + url);
+      throw new Error((this.cfg.readEnglish ? 'Invalid URL: ' : 'URL non valido: ') + url);
     }
-    if (!/^https?:$/.test(u.protocol)) throw new Error(`schema ${u.protocol} non consentito (solo http/https)`);
-    if (!this.allowedUrl(u.href)) throw new Error(`${u.hostname} non e' tra i domini consentiti (${this.cfg.allowed.join(', ')})`);
+    if (!/^https?:$/.test(u.protocol)) throw new Error(this.cfg.readEnglish ? `scheme ${u.protocol} not allowed (http/https only)` : `schema ${u.protocol} non consentito (solo http/https)`);
+    if (!this.allowedUrl(u.href)) throw new Error(this.cfg.readEnglish ? `${u.hostname} is not among the allowed domains (${this.cfg.allowed.join(', ')}); no request was sent to it` : `${u.hostname} non e' tra i domini consentiti (${this.cfg.allowed.join(', ')}); nessuna richiesta inviata`);
     if (strip && this.cfg.stripTracking && u.search) {
       const gone = [];
       const keep = u.search
@@ -1305,7 +2378,8 @@ export class Session {
     const g = await this.humanGate(page);
     page = g.page;
     const areas = opts.scope === 'areas';
-    let snap = await this.collect({ areas });
+    const recent = this.actionWindow.get(page);
+    let snap = await this.collect({ areas, visualDoc: recent?.visualDoc });
     // popup promozionale comparso dopo l'apertura (newsletter dopo qualche secondo): chiuso, poi si rilegge
     let pop = '';
     if (snap.modal && !areas) {
@@ -1321,11 +2395,33 @@ export class Session {
     }
     if (!opts.filter && !opts.offset) this.remember(snap);
     let txt = renderView(snap, { url: page.url(), tabs: this.tabs(), max: this.cfg.maxItems, ...opts });
+    if (snap.swatches?.length && recent && !snap.login && !snap.captcha && !snap.modal) {
+      txt+='\nNew background: '+snap.swatches.join(' | ');
+      recent.visualDoc=null;
+    }
     if (opts.filter) txt += await this.filterText(page, snap, opts.filter);
     if (pop) txt = pop + '\n' + txt;
     const ev = this.events.splice(0);
     if (ev.length) txt = ev.join('\n') + '\n' + txt;
+    const errBlock = /^chrome-error:/.test(page.url()) ? this.blockedSince(page, 0) : '';
+    if (errBlock) txt = (this.cfg.readEnglish ? `[this tab shows the browser error page: navigation to ${hostOf(errBlock)} blocked, outside the allowed domains; open an allowed URL]\n` : `[la scheda mostra la pagina di errore del browser: navigazione verso ${hostOf(errBlock)} bloccata, fuori dai domini consentiti; apri un URL consentito]\n`) + txt;
+    if (/^https?:/.test(page.url()) && !this.allowedUrl(page.url())) txt = (this.cfg.readEnglish ? `WARNING: ${hostOf(page.url())} is outside the allowed domains, actions are blocked\n` : `ATTENZIONE: ${hostOf(page.url())} e' fuori dai domini consentiti, le azioni sono bloccate\n`) + txt;
     return g.note ? g.note + '\n' + txt : txt;
+  }
+
+  // Se il campo dichiara la lista associata, non confondere opzioni omonime di altri widget.
+  async optionList(el) {
+    if (!el) return null;
+    const ids = await el.evaluate((e) => {
+      const refs = e.getAttribute('aria-controls') || e.getAttribute('aria-owns') || '';
+      return refs.split(/\s+/).filter((id) => {
+        const node = id && document.getElementById(id);
+        return node && (node.matches('[role=listbox],[role=menu],ul,ol') || node.querySelector('[role=option]'));
+      }).map((id) => '#' + CSS.escape(id));
+    }).catch(() => []);
+    if (!ids.length) return null;
+    const frame = await el.ownerFrame();
+    return frame && frame.locator(ids.join(',')).locator(PICK_SEL);
   }
 
   /** select su un menu disegnato: apre il menu, sceglie l'opzione (testo uguale, numero, mese, poi "contiene") e la clicca.
@@ -1334,7 +2430,10 @@ export class Session {
     const visibleOpts = async () => {
       // opzioni visibili dentro il widget, altrimenti quelle aperte nella pagina (elenco staccato dal widget)
       let hs = await el.$$('[role=option]:visible').catch(() => []);
-      if (!hs.length) hs = await page.$$(PICK_SEL).catch(() => []);
+      if (!hs.length) {
+        const list = await this.optionList(el);
+        hs = list ? await list.elementHandles() : await page.$$(PICK_SEL).catch(() => []);
+      }
       hs = hs.slice(0, 400);
       const texts = await Promise.all(hs.map((h) => h.innerText().then((t) => t.replace(/\s+/g, ' ').trim(), () => '')));
       return { hs, texts };
@@ -1374,7 +2473,23 @@ export class Session {
   /** Il filtro non trova elementi interattivi: le stesse parole nel testo della pagina (celle di tabella, etichette). */
   async filterText(page, snap, filter) {
     const alts = filterAlts(filter);
-    if (!alts.length || snap.items.some((i) => matchesFilter(`${i.name} ${i.role} ${i.value || ''} ${i.ctx || ''}`, alts))) return '';
+    if (!alts.length) return '';
+    const en = this.cfg?.readEnglish;
+    // 0.5.34: the number of page text lines with the words is always counted; the lines are shown only when no interactive
+    // element matched (otherwise one line says how many there are and how to read them)
+    // lines that are only the name of an interactive element (already listed above) are not page text
+    const names = snap.items.map((i) => String(i.name || '').replace(/\s+/g, ' ').trim().toLowerCase()).filter(Boolean);
+    let total = 0;
+    for (const f of page.frames()) {
+      total += await evalIn(f, ({ qs, names }) => { const own = new Set(names); return (document.body?.innerText || '').split('\n')
+        .filter((l) => { const x = l.replace(/\s+/g, ' ').trim().toLowerCase(); return x && !own.has(x) && qs.some((q) => x.includes(q)); }).length; },
+        { qs: alts.map((a) => a.toLowerCase()), names }, 3000).catch(() => 0);
+    }
+    if (snap.items.some((i) => matchesFilter(`${i.name} ${i.role} ${i.value || ''} ${i.ctx || ''}`, alts))) {
+      if (!total) return '';
+      return en ? `\n[${total} lines of page text contain "${filter}": browse_read mode:"find" query:"${alts.join('|')}" to read them]`
+        : `\n[${total} righe del testo della pagina contengono "${filter}": browse_read mode:"find" query:"${alts.join('|')}" per leggerle]`;
+    }
     const hits = [];
     for (const f of page.frames()) {
       try {
@@ -1383,8 +2498,13 @@ export class Session {
       } catch {}
       if (hits.length >= 15) break;
     }
-    return hits.length ? `\ntesto della pagina con "${filter}" (non interattivo):\n` + hits.slice(0, 15).join('\n') : '';
+    if (!hits.length) return '';
+    total = Math.max(total, hits.length);
+    const shown = Math.min(15, hits.length);
+    const more = total > shown ? (en ? `\n[${shown} of ${total} matching lines shown: browse_read mode:"find" or js for all]` : `\n[mostrate ${shown} di ${total} righe: browse_read mode:"find" per le altre]`) : '';
+    return (en ? `\npage text with "${filter}" (not interactive, ${total} lines):\n` : `\ntesto della pagina con "${filter}" (non interattivo, ${total} righe):\n`) + hits.slice(0, 15).join('\n') + more;
   }
+
 
   // ---------- CAPTCHA e verifiche anti-bot ----------
   /** Verifica in corso nella pagina: null se nessuna, { err } se la pagina non e' leggibile (es. in navigazione). */
@@ -1423,12 +2543,16 @@ export class Session {
     if (!ch || ch.err) return { page, note: '' };
     if (ch.hard) {
       if (inline) return { page, note: '' };
+      // 0.5.34: a 403 or 429 page is the site's answer (status and Retry-After), not a sign that the browser is detected
+      const net = this.net.get(page);
+      if (net && (net.docStatus === 403 || net.docStatus === 429)) return { page, stuck: true, note: this.refusedText(net.docStatus, page.url(), net.retryAfter) };
       // un blocco non si supera aspettando: si dice subito cosa fare
+      const en = this.cfg.readEnglish;
       const how =
         this.cfg.mode === 'launch'
-          ? "riprova in modalita' Chrome reale (CB_MODE=cdp: il tuo Chrome normale, non segnato come automatizzato)"
-          : 'il blocco riguarda la connessione o il profilo: usa un\'altra fonte (browse_search) o riprova piu\' tardi';
-      return { page, stuck: true, note: `il sito ${hostOf(page.url())} ha bloccato il browser (non e' una verifica da risolvere): ${how}` };
+          ? (en ? 'retry in real Chrome mode (CB_MODE=cdp: your normal Chrome, not marked as automated)' : "riprova in modalita' Chrome reale (CB_MODE=cdp: il tuo Chrome normale, non segnato come automatizzato)")
+          : (en ? 'the block concerns the connection or the profile: use another source (browse_search) or retry later' : 'il blocco riguarda la connessione o il profilo: usa un\'altra fonte (browse_search) o riprova piu\' tardi');
+      return { page, stuck: true, note: en ? `the site ${hostOf(page.url())} blocked the browser (not a verification to solve): ${how}` : `il sito ${hostOf(page.url())} ha bloccato il browser (non e' una verifica da risolvere): ${how}` };
     }
     if (inline) {
       if (ch.block || ch.solved) return { page, note: '' };
@@ -1483,6 +2607,8 @@ export class Session {
         await this.close();
         this.cfg.headless = false;
         page = await this.ensure();
+        // 0.5.34 (S9): the visible window navigates only once the allowed-domains hook is installed
+        if (this.cfg.allowed.length) await this.guardPage(page);
         await page.goto(url, { waitUntil: 'domcontentloaded', timeout: 30000 }).catch(() => {});
         await this.settle(page, 8000, 250, 300);
         pre.push('aperta una finestra visibile di Chrome per la verifica');
@@ -1499,6 +2625,10 @@ export class Session {
 
   // ---------- tool: do ----------
   resolve(snap, target, opts = {}) {
+    // 0.5.30: reads with url do not open a tab; say so instead of "no element"
+    if (!snap.items.length && (!this.page || this.page.isClosed() || this.page.url() === 'about:blank'))
+      return { err: this.cfg.readEnglish ? 'No page open in the active tab (browse_read with url does not open one). Use browse_open first.'
+        : 'nessuna pagina aperta nella scheda attiva (browse_read con url non la apre): usa prima browse_open' };
     if (typeof target === 'string' && /^(f\d+)?e\d+$/.test(target.trim())) {
       const id = target.trim();
       const it = snap.items.find((i) => i.id === id);
@@ -1543,9 +2673,9 @@ export class Session {
       const strictOk = !opts.write || r.confidence >= 0.97;
       if (strictOk && decide(r, PRESETS.balanced) === 'act') return { it: r.data, note: `"${qy.name}" → ${r.data.id} "${r.data.name}" per somiglianza (${Math.round(r.confidence * 100)}%)` };
       const alt = r.probs.filter((x) => x.key).slice(0, 3).map((x) => `${x.key} "${x.data.name}" ${Math.round(x.p * 100)}%`).join(' · ');
-      return { err: `nessun elemento "${qy.name}"${row ? ' nella riga "' + qy.row + '"' : ''}; piu' simili: ${alt}` };
+      return { err: this.cfg.readEnglish ? `No element "${qy.name}". Closest: ${alt}` : `nessun elemento "${qy.name}"${row ? ' nella riga "' + qy.row + '"' : ''}; piu' simili: ${alt}` };
     }
-    if (!m.length) return { err: `nessun elemento "${qy.name}"${qy.role ? ' con ruolo ' + qy.role : ''}${row ? ' nella riga "' + qy.row + '"' : ''}` };
+    if (!m.length) return { err: this.cfg.readEnglish ? `No matching element "${qy.name}"` : `nessun elemento "${qy.name}"${qy.role ? ' con ruolo ' + qy.role : ''}${row ? ' nella riga "' + qy.row + '"' : ''}` };
     // scrittura (fill/type) su un nome condiviso da campo e pulsante ("Cerca"): si scrive nel campo
     if (m.length > 1 && opts.write) {
       const ed = m.filter((i) => /^(text|area|combo|num|date|edit|pwd)$/.test(i.role));
@@ -1553,7 +2683,7 @@ export class Session {
     }
     // stesso link ripetuto (immagine e titolo di un prodotto): stessa destinazione, si usa il primo
     if (m.length > 1 && m.every((i) => i.role === 'link' && i.href && i.href === m[0].href)) return { it: m[0] };
-    if (m.length > 1) return { err: `"${qy.name}" ambiguo (${m.length}): ${m.slice(0, 5).map((i) => lineOf(i, true)).join(' | ')}` };
+    if (m.length > 1) return { err: `"${qy.name}" ${this.cfg.readEnglish ? 'ambiguous' : 'ambiguo'} (${m.length}): ${m.slice(0, 5).map((i) => lineOf(i, true)).join(' | ')}` };
     return { it: m[0] };
   }
 
@@ -1603,12 +2733,26 @@ export class Session {
     return this.plan ? [this.plan.failed, ...this.plan.rest].filter(Boolean) : [];
   }
 
-  async run(steps, { view = 'diff', resumed = 0 } = {}) {
+  async run(steps, opts = {}) {
+    return this.guardWhile(() => this.runSteps(steps, opts));
+  }
+
+  async runSteps(steps, { view = 'diff', resumed = 0, outcome = {}, deadline = Date.now() + 90000 } = {}) {
+    const en = this.cfg.readEnglish;
+    outcome.stopped = false;
+    this.opened = null;
+    this.cardCache.delete(this.page);
     if (steps.length && steps.every((s) => s && s.tab === 'list' && Object.keys(s).length === 1)) return `ok ${steps.length}/${steps.length} · ${await this.tabList()}`;
     this.plan = null;
     let page = await this.ensure();
+    // 0.5.33: steps on a tab with no page answered "ok" (an empty tab scrolled, height 800 px): say that no page is open,
+    // unless the first step opens one
+    const firstAct = steps.length && steps[0] ? ACTIONS.find((a) => steps[0][a] !== undefined) || '' : '';
+    if (!resumed && page.url() === 'about:blank' && !['goto', 'back', 'tab'].includes(firstAct))
+      throw new Error(en ? 'No page open in the tab: browse_read {url} reads a copy and does not open the page here. Use browse_open {url} first, or start the steps with {"goto":"<url>"}.'
+        : 'Nessuna pagina aperta nella scheda: browse_read {url} legge una copia e non apre la pagina qui. Usa prima browse_open {url}, oppure inizia i passi con {"goto":"<url>"}.');
     const notes = [];
-    if (resumed) notes.push(`ripresa: ${resumed} ${resumed > 1 ? 'passi salvati' : 'passo salvato'} in coda`);
+    if (resumed) notes.push(en ? `Resumed ${resumed} saved steps` : `ripresa: ${resumed} ${resumed > 1 ? 'passi salvati' : 'passo salvato'} in coda`);
     // passi scritti in forma non standard e riscritti da lib/steps.js: si mostra la forma giusta, una volta
     const fx = steps.map((s, i) => (s && s.fixed ? `${i + 1} ${s.fixed}` : '')).filter(Boolean);
     if (fx.length) notes.push(`passi riscritti (forma giusta: {"click":"e18"}, {"fill":"e5","text":"..."}): ${fx.slice(0, 3).join(' · ')}${fx.length > 3 ? ` · +${fx.length - 3}` : ''}`);
@@ -1618,40 +2762,57 @@ export class Session {
     let stop = '';
     // passo da cui il blocco si e' fermato (failed = passo da rifare, rest = quelli mai eseguiti)
     let halt = null;
+    const callPage = page;
     const g0 = await this.humanGate(page);
     page = g0.page;
     if (g0.note) notes.push(g0.note);
-    if (g0.stuck) {
+    // 0.5.34: a first step that leaves the page (goto, back, tab) is not stopped by the block on the page it leaves
+    if (g0.stuck && !['goto', 'back', 'tab'].includes(firstAct)) {
+      outcome.stopped = true;
       this.plan = { failed: null, rest: steps.slice(), page, at: Date.now() };
-      return `ok 0/${steps.length} · fermo: ${g0.note}` + planHint(steps.length, false);
+      return `ok 0/${steps.length} · ${en?'stopped':'fermo'}: ${g0.note}` + planHint(steps.length, false,en);
     }
     let snap = await this.collect();
     if (!this.last || this.last.page !== page) this.remember(snap);
     const touched = new Map();
     let lastFillId = null;
+    if (snap.login || snap.captcha || snap.modal) this.actionWindow.clear();
+    let beforeChange, visualWait;
     const startUrl = page.url();
     // segno del documento: se alla fine e' lo stesso, l'URL cambiato e' solo un aggiornamento della pagina (history API,
     // filtri scritti nell'indirizzo mentre si compila) e non un cambio di pagina: si risponde con il diff, non con la pagina intera
-    const startDoc = await page.mainFrame().evaluate(() => { window.__cbAdded = []; return (window.__cbDoc = window.__cbDoc || Math.random().toString(36).slice(2)); }).catch(() => null);
+    const preserve = !!this.actionWindow.get(page)?.visualDoc && steps.every(s=>s.wait!==undefined || s.waitFor!==undefined || s.read || s.find);
+    const startDoc = await page.mainFrame().evaluate(keep => {
+      if (!keep) window.__cbAdded = [];
+      return (window.__cbDoc = window.__cbDoc || Math.random().toString(36).slice(2));
+    },preserve).catch(() => null);
     const startModal = this.last.modal;
     // iframe grandi all'inizio: se uno cambia documento durante i passi (modulo inviato dentro l'iframe), il suo testo
     // nuovo va nel diff (gli osservatori del testo aggiunto vivono solo nel documento principale)
     const frames0 = new Map((await this.bigFrames(page).catch(() => [])).map((x) => [x.f, x.url]));
     let readText = '';
+    let groups = [];
     this.trail = [];
 
     for (let i = 0; i < steps.length; i++) {
       const st = steps[i] || {};
       const act = ACTIONS.find((a) => st[a] !== undefined);
-      const tag = `passo ${i + 1}`;
+      const tag = (en?'step ':'passo ')+(i+1);
       if (!act) {
         stop = `${tag}: azione non riconosciuta (${Object.keys(st).join(',') || 'vuoto'})`;
         halt = { i, failed: true };
         break;
       }
+      // 0.5.31: models often "click body" to focus before scrolling or typing keys; nothing needs that click, and failing
+      // on it stopped every later step. Skip it with a note instead (a click on the page body could hit a link).
+      if (act === 'click' && typeof st.click === 'string' && /^\s*(?:body|html|document|page|window)\s*$/i.test(st.click) && !st.row && !st.within) {
+        notes.push(`${tag}: ${en ? 'click on "' + st.click.trim() + '" skipped (scrolling and keys need no click)' : 'clic su "' + st.click.trim() + '" saltato (scorrere e premere tasti non richiedono clic)'}`);
+        done++;
+        continue;
+      }
       if (!['goto', 'back', 'tab', 'wait', 'find', 'read'].includes(act) && page.url() !== 'about:blank' && !this.allowedUrl(page.url())) {
         // fuori dai domini consentiti: niente da riprendere
-        stop = `${tag}: BLOCCATO, la pagina ${new URL(page.url()).hostname} e' fuori dai domini consentiti`;
+        stop = en ? `${tag}: BLOCKED, the page ${new URL(page.url()).hostname} is outside the allowed domains` : `${tag}: BLOCCATO, la pagina ${new URL(page.url()).hostname} e' fuori dai domini consentiti`;
         break;
       }
       try {
@@ -1660,14 +2821,40 @@ export class Session {
         t0s = Date.now();
         // pick senza campo usa quello scritto subito prima (fill/type), non uno di qualche passo fa
         if (!['fill', 'type', 'pick', 'wait'].includes(act)) this.lastFill = null;
-        const r = await this.step(act, st, snap, page);
-        if (r && r.block) {
-          stop = `${tag}: BLOCCATO ${r.block}`;
+        const baseline = beforeChange;
+        const observe=['click','press','select','check'].includes(act);
+        if (!['wait','waitFor','read','find'].includes(act)) this.actionWindow.clear();
+        const eligible=observe && !snap.login && !snap.modal && !snap.captcha && this.cfg.mode==='launch';
+        const immediate=observe && nx?.wait==='change';
+        const track=eligible && (!nx || nx.wait!==undefined || (nx.waitFor!==undefined && !nx.role && nx.exact===undefined));
+        const snapshot=immediate || track
+          ? await evalIn(page.mainFrame(),controlChangeInPage,{limited:!immediate}).catch(error=>{
+              if (immediate) throw error;
+              return null;
+            }) : null;
+        beforeChange=immediate ? snapshot : null;
+        const trailingIdle = nx?.wait==='idle' && i+2===steps.length;
+        const r = act==='wait' && st.wait==='change'
+          ? await this.waitChange(page,st,baseline)
+          : await this.step(act, st, snap, page, deadline, trailingIdle);
+        if (visualWait) await visualWait;
+        visualWait=r?.visualWait;
+        if (r?.partial) {
+          stop = `${tag}: ${r.note}`;
           halt = { i, failed: true };
           break;
         }
+        if (r && r.block) {
+          stop = `${tag}: ${en?'BLOCKED':'BLOCCATO'} ${r.block}`;
+          halt = { i, failed: true };
+          break;
+        }
+        if (eligible && snapshot && page.url()===startUrl && snapshot.doc===snap.originTime)
+          this.actionWindow.remember(page,snapshot,['click','press'].includes(act)?startDoc:null);
+        if (act==='waitFor') this.actionWindow.consume(page);
         if (r && r.note) notes.push(`${tag}: ${r.note}`);
         if (r && r.warn) warns++;
+        if (!this.nextAct && r?.groups) groups = r.groups;
         if (r && r.note && (act === 'read' || act === 'find')) readText += '\n' + r.note;
         if (r && r.id && (act === 'fill' || act === 'check')) touched.set(r.id, act);
         // la scelta da un elenco cambia il valore scritto prima ("Napoli" -> "NAPOLI - NA"): il campo si mostra nel diff
@@ -1677,16 +2864,54 @@ export class Session {
         if (act === 'pick') this.trail.push(String(st.pick).slice(0, 30));
         done++;
         this.stats.actions++;
+        // 0.5.31: a step that lands on the browser's error page (failed navigation) stops the batch, so later steps
+        // do not report on the error page (e.g. "the page does not grow when scrolled")
+        const landed = this.page && !this.page.isClosed() ? this.page.url() : '';
+        const blockedUrl = /^chrome-error:/.test(landed) ? this.blockedSince(this.page, this.callStart || t0s) : '';
+        if (blockedUrl && this.page !== callPage && callPage && !callPage.isClosed() && this.owned.has(this.page) && (this.bornAt.get(this.page) || 0) >= (this.callStart || t0s)) {
+          // 0.5.34: a tab opened by the page during this call that left for an excluded host is closed (going back would let
+          // the page repeat the jump); the tab it came from becomes active again
+          const h = hostOf(blockedUrl);
+          await this.page.close().catch(() => {});
+          this.page = callPage;
+          await callPage.bringToFront().catch(() => {});
+          stop = en ? `${tag}: the tab opened by the page went to ${h}, outside the allowed domains (no request sent): closed, back to ${callPage.url()}` + (i < steps.length - 1 ? '; later steps not run' : '')
+            : `${tag}: la scheda aperta dalla pagina e' andata su ${h}, fuori dai domini consentiti (nessuna richiesta inviata): chiusa, di nuovo su ${callPage.url()}` + (i < steps.length - 1 ? '; passi successivi non eseguiti' : '');
+          halt = { i, failed: false };
+          break;
+        }
+        if (blockedUrl && this.cfg.mode !== 'launch') {
+          // 0.5.34: in the user's Chrome a navigation stopped by the allowed domains is not undone by going back: the page
+          // before could repeat it by script after the call, when the check is no longer active. The tab keeps the error page.
+          const h = hostOf(blockedUrl);
+          stop = en ? `${tag}: navigation to ${h} blocked: outside the allowed domains (${this.cfg.allowed.join(', ')}), no request sent; the tab shows the browser error page (open an allowed URL to continue)` + (i < steps.length - 1 ? '; later steps not run' : '')
+            : `${tag}: navigazione verso ${h} bloccata: fuori dai domini consentiti (${this.cfg.allowed.join(', ')}), nessuna richiesta inviata; la scheda mostra la pagina di errore del browser (apri un URL consentito per continuare)` + (i < steps.length - 1 ? '; passi successivi non eseguiti' : '');
+          halt = { i, failed: false };
+          break;
+        }
+        if (/^chrome-error:/.test(landed)) {
+          // 0.5.32: go back to the page the step started from, so the next call works on it (Haiku often clicked a
+          // menu link that does not load and then needed one more call to reopen the page)
+          let back = '';
+          try { await this.page.goBack({ waitUntil: 'domcontentloaded', timeout: 10000 }); back = this.page.url(); } catch {}
+          const ok = back && !/^chrome-error:/.test(back);
+          const why = blockedUrl ? (en ? ` (${hostOf(blockedUrl)} is outside the allowed domains, no request sent)` : ` (${hostOf(blockedUrl)} e' fuori dai domini consentiti, nessuna richiesta inviata)`) : '';
+          stop = en ? `${tag}: the navigation failed (browser error page)${why}; ` + (ok ? `went back to ${back}, the page before the click` : 'go back with {"back":true} or open a URL') + (i < steps.length - 1 ? '; later steps not run' : '')
+            : `${tag}: navigazione fallita (pagina di errore del browser)${why}; ` + (ok ? `tornato a ${back}, la pagina prima del clic` : 'torna indietro con {"back":true} o apri un URL') + (i < steps.length - 1 ? '; passi successivi non eseguiti' : '');
+          halt = { i, failed: false };
+          break;
+        }
       } catch (e) {
-        stop = `${tag} (${act}): errore: ${firstLine(e)}`;
+        stop = `${tag} (${act}): ${en?'error':'errore'}: ${en?toEnglish(firstLine(e)):firstLine(e)}`;
         halt = { i, failed: true };
         if (BROKEN.test(String((e && e.message) || e))) {
-          await this.recover().catch(() => {});
-          stop += ' (scheda bloccata: riaperta sulla stessa pagina, ripeti il passo)';
+          const rp = await this.recover().catch(() => null);
+          stop += rp && this.blankAfterRecover === rp ? ' (' + this.blankText() + ')'
+            : en ? ' (tab reopened. Retry the step)' : ' (scheda bloccata: riaperta sulla stessa pagina, ripeti il passo)';
         }
         break;
       }
-      if (this.newPages.length) for (const n of await this.adoptNewPages(act, page, t0s)) notes.push(`${tag}: ${n}`);
+      if (this.newPages.length || this.pendingOpen.size) for (const n of await this.adoptNewPages(act, page, t0s)) notes.push(`${tag}: ${n}`);
       page = this.page;
       if (i < steps.length - 1) {
         if (/^(click|press|goto|back|tab|waitFor)$/.test(act)) {
@@ -1694,7 +2919,7 @@ export class Session {
           page = g.page;
           if (g.note) notes.push(`${tag}: ${g.note}`);
           if (g.stuck) {
-            stop = `fermo dopo il passo ${i + 1}: verifica da completare`;
+            stop = en ? `Stopped after step ${i+1}: verification required` : `fermo dopo il passo ${i + 1}: verifica da completare`;
             halt = { i, failed: false };
             break;
           }
@@ -1706,17 +2931,32 @@ export class Session {
     this.nextAct = '';
     if (this.pending.size) await Promise.race([Promise.all([...this.pending]), new Promise((r) => setTimeout(r, 15000))]);
 
+    // 0.5.34: a tab opened by the page during this call, made active, that then left for an excluded host (the browser shows
+    // its error page): it is closed and the tab it came from becomes active again
+    if (this.cfg.allowed.length && this.page !== callPage && callPage && !callPage.isClosed() && this.page && !this.page.isClosed() &&
+        this.owned.has(this.page) && (this.bornAt.get(this.page) || 0) >= (this.callStart || 0) && /^chrome-error:/.test(this.page.url())) {
+      const b = this.blockedSince(this.page, this.callStart || 0);
+      if (b) {
+        await this.page.close().catch(() => {});
+        this.page = callPage;
+        await callPage.bringToFront().catch(() => {});
+        notes.push(en ? `the tab opened by the page then went to ${hostOf(b)}, outside the allowed domains: closed, back to ${callPage.url()}`
+          : `la scheda aperta dalla pagina e' poi andata su ${hostOf(b)}, fuori dai domini consentiti: chiusa, di nuovo su ${callPage.url()}`);
+      }
+    }
     page = this.page;
+    outcome.stopped = !!stop;
     if (halt) {
       const rest = steps.slice(halt.i + 1);
       // la scheda di riferimento e' quella attiva ora (dopo un eventuale recover o una scheda nuova adottata)
       if (rest.length) this.plan = { failed: halt.failed ? steps[halt.i] : null, rest, page, at: Date.now() };
-      stop += planHint(rest.length, halt.failed);
+      stop += planHint(rest.length, halt.failed,en);
     }
     if (!stop) {
       const g = await this.humanGate(page);
       page = g.page;
       if (g.note) notes.push(g.note);
+      if (g.stuck) outcome.stopped = true;
     }
     const tidy = await this.tidyTabs().catch(() => '');
     if (tidy) notes.push(tidy);
@@ -1724,9 +2964,14 @@ export class Session {
       const saved = this.rememberFilters(startUrl, page.url());
       if (saved) notes.push(saved);
     }
-    const after = await this.collect();
+    const recent=this.actionWindow.get(page);
+    const visualDoc = page.url()===startUrl && steps.some(s=>s.click!==undefined || s.press!==undefined) ? startDoc : recent?.visualDoc;
+    const after = await this.collect({visualDoc});
+    if (after.swatches?.length && recent) recent.visualDoc=null;
+    if (stop || after.login || after.captcha || after.modal) this.actionWindow.clear();
+    if (after.swatches?.length && !after.captcha && !after.login) notes.push('New background: '+after.swatches.join(' | '));
     this.stats.observations++;
-    const head = [`ok ${done}/${steps.length}` + (warns ? ` · ⚠ ${warns} ${warns > 1 ? 'valori non accettati' : 'valore non accettato'}` : '') + (stop ? ' · ' + stop : '')];
+    const head = [`ok ${done}/${steps.length}` + (warns ? ` · ⚠ ${warns} ${en?'rejected':warns > 1 ? 'valori non accettati' : 'valore non accettato'}` : '') + (stop ? ' · ' + stop : '')];
     head.push(...notes, ...this.events.splice(0));
 
     let body = '';
@@ -1740,13 +2985,15 @@ export class Session {
       } catch {}
       const known = new Set(after.items.map((i) => i.name));
       fresh = fresh.filter((t) => t && !known.has(t) && !after.alerts.some((a) => a.includes(t) || t.includes(a)) && !/\bcookies?\b/i.test(t));
-      if (fresh.length) head.push('testo nuovo: ' + fresh.map((t) => t.slice(0, 160)).join(' | ').slice(0, 400));
+      if (fresh.length) head.push((en?'New text: ':'testo nuovo: ') + fresh.map((t) => t.slice(0, 160)).join(' | ').slice(0, 400));
     }
+    // 0.5.30: with view:"none" a navigation used to pass unnoticed (the model then reused refs of the old page)
+    if (view === 'none' && page.url() !== startUrl) head.push((en ? 'Page changed → ' : 'pagina cambiata → ') + page.url());
     if (view !== 'none') {
       const sameDoc = !!startDoc && page.url() !== startUrl && (await page.mainFrame().evaluate(() => window.__cbDoc).catch(() => null)) === startDoc;
       const navigated = (page.url() !== startUrl && !sameDoc) || !this.last || this.last.page !== page;
       const modalChanged = after.modal !== startModal;
-      const cover = view === 'diff' ? readCover(readText) : null;
+      const cover = view === 'diff' ? readCover(readText, groups) : null;
       // iframe grandi passati a un'altra pagina (invio nel pannello del risultato): il loro testo va nella risposta
       // con qualsiasi vista, non solo nel diff
       const frameFresh = [];
@@ -1767,21 +3014,23 @@ export class Session {
         frameFresh.length = 0;
         const known = new Set([...after.alerts, ...after.items.map((i) => i.name)]);
         // testo del banner dei cookie: i suoi pulsanti sono gia' nella riga "! banner cookie aperto", il testo informativo no
-        const ckOpen = after.alerts.some((a) => a.startsWith('banner cookie'));
+        const ckOpen = after.alerts.some((a) => a.startsWith('banner cookie') || a.startsWith('cookie banner:'));
         fresh = fresh.filter((t) => !known.has(t) && !after.alerts.some((a) => a.includes(t) || t.includes(a)) && !(cover && cover.has(t)) && !(ckOpen && /\bcookies?\b/i.test(t)));
-        body = renderDiff(this.last.prev, after, { url: page.url(), tabs: this.tabs(), touched, fresh, skip: cover && cover.skip }) || '';
+        body = renderDiff(this.last.prev, after, { url: page.url(), tabs: this.tabs(), touched, fresh, skip: cover?.skip, grouped: cover?.grouped }) || '';
       }
       // l'esito e' gia' nella lettura finale: della pagina nuova bastano intestazione e conteggi
-      if (!body && cover) body = (navigated ? 'pagina cambiata\n' : '') + renderView(after, { url: page.url(), tabs: this.tabs(), rows: false, fullUrl: navigated });
+      if (!body && cover) body = (navigated ? (en ? 'page changed\n' : 'pagina cambiata\n') : '') + renderView(after, { url: page.url(), tabs: this.tabs(), rows: false, fullUrl: navigated });
       // fermo senza effetti visibili: l'errore elenca gia' i candidati (o il blocco dice cosa fare), della pagina bastano i conteggi
-      if (!body && stop && !navigated && !modalChanged) body = renderView(after, { url: page.url(), tabs: this.tabs(), rows: !/ambiguo|simili:|BLOCCATO/.test(stop), maxChars: 1500 });
+      if (!body && stop && !navigated && !modalChanged) body = renderView(after, { url: page.url(), tabs: this.tabs(), rows: !/ambiguo|simili:|BLOCCATO|ambiguous|closest:|BLOCKED/i.test(stop), maxChars: 1500 });
       if (!body) {
-        body = (navigated ? 'pagina cambiata\n' : '') + renderView(after, { url: page.url(), tabs: this.tabs(), max: this.cfg.maxItems, fullUrl: navigated });
+        body = (navigated ? (en ? 'page changed\n' : 'pagina cambiata\n') : '') + renderView(after, { url: page.url(), tabs: this.tabs(), max: this.cfg.maxItems, fullUrl: navigated });
         // pagina di esito con pochi elementi (dati ricevuti, conferma): il suo testo e' la risposta, si mostra subito
         if (navigated && after.items.length <= 6) {
           const t = await evalIn(page.mainFrame(), P.readTextInPage, { offset: 0, maxChars: 400 }, 3000).catch(() => null);
           const tx = t && !t.err ? String(t.text || '').replace(/^\[solo contenuto[^\]]*\]\s*/, '').replace(/\s*\n\s*/g, ' | ').trim() : '';
-          if (tx) body += `\ntesto: ${tx.slice(0, 400)}`;
+          // 0.5.30: say when the preview is cut, so the model reads the rest instead of trusting the excerpt
+          const cut = t && t.total > 400 ? (en ? ` … (${t.total - 400} more chars: browse_read for the full page)` : ` … (altri ${t.total - 400} caratteri: browse_read per la pagina intera)`) : '';
+          if (tx) body += `\n${en ? 'text' : 'testo'}: ${tx.slice(0, 400)}` + cut;
         }
       }
       if (frameFresh.length) body += '\n' + frameFresh.map((t) => '» ' + t).join('\n');
@@ -1794,18 +3043,85 @@ export class Session {
   async formFields() {
     const snap = await this.collect();
     const rows = snap.items.filter((i) => /^(text|area|sel|combo|num|date|edit|chk|sw|rad|file|pwd|range)$/.test(i.role)).map((i) => lineOf(i));
-    return rows.length ? `campi (${rows.length}):\n` + rows.join('\n') : 'nessun campo nella pagina';
+    return rows.length ? (this.cfg.readEnglish?'Fields':'campi')+` (${rows.length}):\n` + rows.join('\n') : this.cfg.readEnglish?'No fields on page':'nessun campo nella pagina';
   }
 
   needConfirm(it, act, st) {
     if (!this.cfg.confirmSensitive || st.confirm === true) return '';
-    if ((act === 'click' || act === 'check') && it && it.s === 'c') return `!c ${it.id} "${it.name}": chiedi conferma all'utente, poi ripeti solo questo passo con "confirm": true`;
+    if ((act === 'click' || act === 'check') && it && it.s === 'c') return this.cfg.readEnglish ? `!c ${it.id} "${it.name}": ask the user before retrying only this step with confirm:true` : `!c ${it.id} "${it.name}": chiedi conferma all'utente, poi ripeti solo questo passo con "confirm": true`;
     return '';
   }
 
-  async step(act, st, snap, page) {
+  markInteraction(page) {
+    if (this.cfg.mode !== 'launch' || page !== this.page || page.isClosed()) return;
+    const url = page.url();
+    if (!/^https?:/.test(url)) return;
+    this.interacted.set(page, url);
+    this.cache.delete(url);
+    this.pendingReads.delete(url);
+    this.cardCache.delete(page);
+  }
+
+  matchesTab(url) {
+    if (this.cfg.mode !== 'launch' || !this.page || this.page.isClosed()) return false;
+    try { return this.checkUrl(url) === this.page.url(); } catch { return false; }
+  }
+
+  // 0.5.34: a read by URL (text, table, cards, fields, find, laboratory, records, follow) may use the open tab instead of the
+  // document only when the tab's document may be reused under the cache policy (public, anonymous, within its lifetime, same
+  // identity). An action in the tab does not change this (Codex, 21/12): after an action a no-store or private page is read
+  // again from its address, and fresh:true always is; the tab, with its filters, is read by omitting url.
+  async tabServes(url, fresh) {
+    if (fresh || !this.matchesTab(url)) return false;
+    const p = this.page;
+    if (this.privatePages.has(p)) return false;
+    const v = await this.policy.verdict(p);
+    return v.ok && await this.policy.valid(v.stamp, url);
+  }
+
+  async controlHint(page) {
+    const text=await evalIn(page.mainFrame(),controlChangeInPage,{hint:true},1000).catch(()=>null);
+    return text ? '. Visible: '+text : '';
+  }
+
+  async waitChange(page,step,baseline) {
+    const frame = page.mainFrame();
+    const pending=this.actionWindow.consume(page);
+    const before = baseline || pending || await evalIn(frame,controlChangeInPage,{});
+    const timeout = Math.min(15000,Math.max(100,step.timeout ?? 5000));
+    const note = await evalIn(frame,controlChangeInPage,{before,timeout},timeout+2000);
+    if (!note) throw new Error('No new enabled control or status within '+timeout+' ms'+await this.controlHint(page));
+    if (note.startsWith('Document changed')) return {partial:true,note};
+    return {note};
+  }
+
+  async step(act, st, snap, page, deadline, trailingIdle=false) {
+    const changes = ['select','check','click','fill','type','press','pick','scroll'].includes(act);
+    const before = changes && page.url();
+    const result = await this.performStep(act, st, snap, page, deadline, trailingIdle);
+    if (before && !result?.block && !result?.partial) {
+      // A filter can update history.pushState without loading a new document.
+      if (before === page.url() || (await page.evaluate(() => performance.timeOrigin).catch(()=>null)) === snap.originTime)
+        this.markInteraction(page);
+      if (['fill','type','select','check','pick'].includes(act) && /^https?:/.test(page.url())) this.typed.set(page, page.url());
+    }
+    return result;
+  }
+
+  async performStep(act, st, snap, page, deadline, trailingIdle) {
     const noteOut = [];
     const target = async (t, o = {}) => {
+      // 0.5.32 (d5): a CSS selector ("#ts-15f5a1", ".card button.more") that matches an element on the page targets that element
+      if (typeof t === 'string' && !/^(f\d+)?e\d+$/.test(t.trim()) && /^[#.[]|^[a-z][\w-]*[#.[:>]/i.test(t.trim())) {
+        const id = await page.mainFrame().evaluate((sel) => {
+          let e = null;
+          try { e = document.querySelector(sel); } catch { return null; }
+          if (!e || !window.__cb) return null;
+          for (const [k, v] of window.__cb.byId) if (v === e || e.contains(v) || v.contains(e)) return k;
+          return null;
+        }, t.trim()).catch(() => null);
+        if (id && snap.items.some((i) => i.id === id)) t = id;
+      }
       let r = this.resolve(snap, t, o);
       let el = !r.err && (await this.handle(r.it));
       // ref non trovato o elemento sparito nel frattempo: si rilegge la pagina e si riprova (anche per nome)
@@ -1824,18 +3140,40 @@ export class Session {
       // stato vero dell'elemento, non quello dell'ultima lettura: un menu che dipende dalla scelta precedente
       // (marca -> anno -> modello) si attiva qualche istante dopo; si aspetta come farebbe una persona
       if (['click', 'select', 'fill', 'type', 'check', 'pick'].includes(act) && !st.force) {
-        const live = async () => el.evaluate((e) => !(e.disabled || e.getAttribute('aria-disabled') === 'true' || !!(e.closest && e.closest('fieldset[disabled]')))).catch(() => true);
+        const original = r.it;
+        const live = async () => {
+          const state = await el.evaluate((e) => !e.isConnected ? null : !(e.disabled || e.getAttribute('aria-disabled') === 'true' || !!(e.closest && e.closest('fieldset[disabled]'))));
+          if (state !== null) return state;
+          // Un framework ha sostituito il nodo. Accetta solo un successore univoco nella stessa cornice.
+          snap = await this.collect();
+          const same = snap.items.filter((x) => x.frame === original.frame && x.role === original.role &&
+            original.name && x.name === original.name && (!original.ctx || x.ctx === original.ctx));
+          if (same.length !== 1) return false;
+          const next = await this.handle(same[0]);
+          if (!next) return false;
+          el = next;
+          r = { it: same[0] };
+          return false;
+        };
         let on = await live();
         // pulsanti disattivati (invio finche' il modulo non e' valido): errore subito, come prima; si aspetta solo per
         // menu e campi, che di solito si attivano dopo la scelta precedente
         if (!on && ['click', 'check'].includes(act) && !/^(combo|sel|text|num|date|area|edit)$/.test(r.it.role)) throw new Error(`${r.it.id} "${r.it.name}" e' disattivato`);
         if (!on) {
           const t0 = Date.now();
-          while (!on && Date.now() - t0 < 8000) {
-            await sleep(300);
+          const prev = this.disabledTimeout;
+          const repeated = prev && prev.page === page && prev.id === original.id && prev.mut === snap.mut &&
+            prev.url === page.url() && Date.now() - prev.at < 10000;
+          const waitMs = repeated ? 600 : 8000;
+          while (!on && Date.now() - t0 < waitMs) {
+            await sleep(150);
             on = await live();
           }
-          if (!on) throw new Error(`${r.it.id} "${r.it.name}" e' disattivato e non si e' attivato entro 8 s (se dipende da una scelta precedente, la pagina non l'ha accettata: controlla con browse_view)`);
+          if (!on) {
+            if (!repeated) this.disabledTimeout = { id: original.id, page, url: page.url(), mut: snap.mut, at: Date.now() };
+            throw new Error(`${r.it.id} "${r.it.name}" e' disattivato ${repeated ? '(stato invariato dopo la prima attesa)' : "e non si e' attivato entro 8 s"}: verifica la scelta precedente con browse_read mode:"fields", usa pick o select per confermarla`);
+          }
+          this.disabledTimeout = null;
           noteOut.push(`${r.it.id} attivo dopo ${((Date.now() - t0) / 1000).toFixed(1)} s`);
         }
         if (r.it.flags.includes('off')) r = { ...r, it: { ...r.it, flags: r.it.flags.filter((f) => f !== 'off') } };
@@ -1843,7 +3181,7 @@ export class Session {
       return { it: r.it, el };
     };
     const after = async (ms = 1500, min = 0) => this.settle(page, ms, 120, min);
-    const res = await this.stepInner(act, st, snap, page, target, after);
+    const res = await this.stepInner(act, st, snap, page, target, after, deadline, trailingIdle);
     if (noteOut.length) return { ...(res || {}), note: [...noteOut, res && res.note].filter(Boolean).join('; ') };
     return res;
   }
@@ -1863,7 +3201,14 @@ export class Session {
     return { x, y, what };
   }
 
-  async stepInner(act, st, snap, page, target, after) {
+  async stepInner(act, st, snap, page, target, after, deadline, trailingIdle) {
+    // 0.5.34: while Colibri drives the user's Chrome (attach, cdp) with allowed domains, the tab a step works on carries the
+    // domain hook too (a tab chosen with the tab step, a popup adopted during the call)
+    // 0.5.34 (S5): it also waits for a hook still being installed, and a failure stops the step (no unchecked navigation)
+    if (this.guardDepth && this.cfg.allowed.length && page && !page.isClosed()) {
+      if (this.cfg.mode !== 'launch') this.callGuarded.add(page);
+      await this.guardPage(page);
+    }
     const pt = (t) => t && typeof t === 'object' && typeof t.x === 'number' && typeof t.y === 'number';
     if ((act === 'click' || act === 'hover') && pt(st[act])) {
       const r = await this.pointTarget(st[act], snap, page, st);
@@ -1959,6 +3304,26 @@ export class Session {
           }
         }
         if (!(await after(10000, 300))) return { note: [g.note, 'pagina ancora in caricamento dopo 10 s (usa waitFor o browse_view)'].filter(Boolean).join('; ') };
+        // A sparse controls-only page can add its result after the normal quiet
+        // period. End on the first mutation. Never delay a queued explicit wait.
+        if ((!this.nextAct || trailingIdle) && snap.items.length <= 6 && !snap.login && !snap.captcha && !snap.modal) {
+          const pending=el.evaluate(button => {
+            if (window !== window.top || !button.isConnected ||
+                !button.matches('button,input[type=button],[role=button]') ||
+                button.closest('form') || window.__cbAdded?.length ||
+                document.body.childElementCount > 16 || document.body.innerText.trim().length > 80 ||
+                document.querySelector('input[type=password],iframe,dialog[open],[aria-modal=true]')) return;
+            return new Promise(resolve => {
+              const observer = new MutationObserver(finish);
+              const timer = setTimeout(finish, 900);
+              function finish() { clearTimeout(timer); observer.disconnect(); resolve(); }
+              observer.observe(document.body, {subtree:true,childList:true,characterData:true,attributes:true});
+            });
+          }).catch(() => {});
+          // Share the observation interval with a final idle wait.
+          if (trailingIdle) return {visualWait:pending,note:g.note};
+          await pending;
+        }
         return g.note ? { note: g.note } : undefined;
       }
       case 'fill':
@@ -2189,27 +3554,37 @@ export class Session {
         let el = null;
         let guard = null;
         if (st.target !== undefined) ({ it, el } = await target(st.target));
-        if (key === 'Enter' && this.cfg.confirmSensitive && st.confirm !== true) {
-          const submits = el
-            ? await el.evaluate(enterSubmits)
-            : await page.evaluate(() => {
-                const a = document.activeElement;
-                if (!a || !a.form) return false;
-                const f = a.form;
-                if (f.getAttribute('role') === 'search' || f.querySelector('input[type=search]')) return false;
-                return !/search|cerca|ricerca|query|^q$/i.test([a.name, a.id, a.getAttribute('aria-label'), a.placeholder].join(' '));
-              });
-          // Invio in un modulo con invio !c: il tasto serve spesso a un widget (calendario, menu, tag). Si preme con
-          // l'invio del modulo soppresso invece di fermare i passi; per inviare serve il pulsante con confirm:true
-          if (submits) guard = el ? await el.ownerFrame() : page.mainFrame();
-        }
+        const enter = /(?:^|\+)(?:Enter|NumpadEnter|[\r\n])$/.test(key);
+        const activate = enter || /(?:^|\+)(?:Space| )$/.test(key);
         let g = { note: '' };
-        if (key === 'Enter') {
+        if (enter) {
           g = await this.humanGate(page, el);
           if (g.stuck) return { block: g.note };
         }
-        if (guard && !(await guard.evaluate(submitGuard, true).then(() => true).catch(() => false))) {
-          return { block: `!c Enter invia il modulo${it ? ' (' + it.id + ')' : ''}: chiedi conferma all'utente, poi ripeti con "confirm": true` };
+        if (activate && this.cfg.confirmSensitive && st.confirm !== true) {
+          // A focused control may belong to a nested frame. Inspect and guard
+          // its own document, even when the caller supplied no reference.
+          let current = el;
+          try {
+            if (!current) current = await focusedControl(page);
+            const frame = await current.ownerFrame();
+            if (!frame) throw new Error('No owner frame');
+            if (!it) {
+              const id = await current.evaluate(a => window.__cb?.byEl?.get(a));
+              if (id) it = snap.items.find(i => i.id === id && i.frame === frame);
+            }
+            const block = this.needConfirm(it, 'click', st);
+            if (block) return { block };
+            // Widgets still receive their key. Suppress only the submission.
+            if (await current.evaluate(needsSubmitGuard) && !(await current.evaluate(searchField))) {
+              if (!await current.evaluate(submitGuard)) throw new Error('Cannot guard this form');
+              guard = frame;
+            }
+          } catch {
+            return { block: '!c Cannot verify the focused control. Inspect the form before retrying.' };
+          } finally {
+            if (!el && current) await current.dispose().catch(() => {});
+          }
         }
         const u0 = page.url();
         try {
@@ -2219,7 +3594,9 @@ export class Session {
         } finally {
           if (guard) {
             const hits = await guard.evaluate(submitGuard, false).catch(() => -1);
-            if (hits > 0) g.note = [g.note, `Invio premuto, invio del modulo soppresso (!c): per inviare usa il pulsante con "confirm": true`].filter(Boolean).join(' · ');
+            if (hits > 0) g.note = [g.note, this.cfg.readEnglish
+              ? 'Form submission suppressed (!c). Ask the user before submitting with confirm:true.'
+              : 'Tasto premuto, invio del modulo soppresso (!c): chiedi conferma prima di usare il pulsante con "confirm": true'].filter(Boolean).join(' · ');
             else if (hits < 0 && page.url() !== u0) g.note = [g.note, 'dopo Invio la pagina e\' cambiata'].filter(Boolean).join(' · ');
           }
         }
@@ -2228,15 +3605,19 @@ export class Session {
       }
       case 'pick': {
         const text = String(st.pick);
-        let loc = page.locator(PICK_SEL).filter({ hasText: text }).filter({ visible: true });
+        const field = st.target !== undefined ? (await target(st.target, { write: true })).el :
+          this.lastFill?.page === page ? this.lastFill.el : null;
+        let loc;
         // suggerimenti noti (ruoli, librerie) oppure, se mancano, una lista qualsiasi sotto il campo attivo con una classe
         // da suggerimenti (div.suggestions > div): l'elemento scelto viene marcato e cliccato
         const generic = page.locator('[data-cb-pick]');
         const look = async (ms) => {
           const t0 = Date.now();
           do {
+            const list = await this.optionList(field);
+            loc = (list || page.locator(PICK_SEL)).filter({ hasText: text }).filter({ visible: true });
             if (await loc.first().isVisible().catch(() => false)) return loc;
-            if (await page.evaluate(P.nearSuggestInPage, text).catch(() => false)) return generic;
+            if (!list && (await page.evaluate(P.nearSuggestInPage, text).catch(() => false))) return generic;
             await page.waitForTimeout(200);
           } while (Date.now() - t0 < ms);
           return null;
@@ -2245,7 +3626,7 @@ export class Session {
         if (!found) {
           // nessuna lista aperta. Campo: target, quello col focus o quello appena compilato
           let fel = null;
-          if (st.target !== undefined) fel = (await target(st.target, { write: true })).el;
+          if (st.target !== undefined) fel = field;
           else {
             const h = await page.evaluateHandle(() => { const a = document.activeElement; return a && (/^(INPUT|TEXTAREA)$/.test(a.tagName) || a.isContentEditable) ? a : null; }).catch(() => null);
             fel = (h && h.asElement()) || null;
@@ -2300,7 +3681,7 @@ export class Session {
           await page.mouse.wheel(dx, dy);
         } else if (s === 'down' || s === 'up') await page.mouse.wheel(0, (s === 'down' ? 1 : -1) * Math.round(this.stats.vh * 0.85));
         else if (s === 'top' || s === 'bottom') await page.evaluate((b) => window.scrollTo(0, b ? document.documentElement.scrollHeight : 0), s === 'bottom');
-        else if (typeof s === 'string' && /^(all|end|load ?all|infinite|everything|until end|fino in fondo|tutto)$/i.test(s.trim())) return this.scrollAll(page);
+        else if (isScrollAll(s)) return this.scrollAll(page, deadline);
         else {
           const { el } = await target(s);
           await el.scrollIntoViewIfNeeded({ timeout: 3000 });
@@ -2309,11 +3690,12 @@ export class Session {
         return;
       }
       case 'wait': {
+        if (st.wait === 'change') return this.waitChange(page,st);
         if (st.wait === 'idle') {
           const t0 = Date.now();
           const ok = await this.settle(page, 15000, 500, 300);
           const s = ((Date.now() - t0) / 1000).toFixed(1);
-          return { note: ok ? `pagina stabile dopo ${s} s` : 'pagina ancora in caricamento dopo 15 s' };
+          return { note: this.cfg.readEnglish ? (ok ? `page stable after ${s} s` : 'page still loading after 15 s') : ok ? `pagina stabile dopo ${s} s` : 'pagina ancora in caricamento dopo 15 s' };
         }
         await page.waitForTimeout(Math.min(Math.max(0, Number(st.wait) || 0), 10000));
         return;
@@ -2321,26 +3703,68 @@ export class Session {
       case 'waitFor': {
         const t = String(st.waitFor);
         const ms = Math.min(Math.max(Number(st.timeout) || 15000, 300), 15000);
+        if (st.role) {
+          if (!t.trim() || !/^[a-z]+$/.test(st.role)) throw new Error('Expected an accessible role and name');
+          const loc = page.getByRole(st.role, { name:t, exact:true, disabled:false }).filter({visible:true}).first();
+          await loc.waitFor({state:'visible', timeout:ms}).catch(async e=>{
+            if (e.name!=='TimeoutError') throw e;
+            throw new Error('No enabled '+st.role+' '+JSON.stringify(t)+' within '+ms+' ms'+await this.controlHint(page)+'. For unknown targets use wait:"change" after click.');
+          });
+          return {note:'ready '+st.role+' '+JSON.stringify(t)};
+        }
         // il testo compare spesso prima in elementi nascosti (menu chiusi, modelli): si attende la prima copia VISIBILE
-        await page
-          .getByText(t)
-          .filter({ visible: true })
-          .first()
-          .waitFor({ state: 'visible', timeout: ms })
+        const postAction = st.exact===undefined && this.actionWindow.get(page)?.before;
+        const pattern = postAction ? waitPattern(t.trim()) : t;
+        const oldLink = postAction?.navOverflow || postAction?.nav?.some(label=>pattern instanceof RegExp
+          ? pattern.test(label) : label.toLowerCase().includes(pattern.toLowerCase()));
+        const target = page.getByText(pattern, {exact:!!st.exact});
+        // Ignore site navigation for implicit post-action waits. An explicit
+        // text or role request still targets the entire page.
+        const match = oldLink ? target.and(page.locator(
+          ':not(:is(nav,aside,[role=navigation],[role=menu]) a, :is(nav,aside,[role=navigation],[role=menu]) a *)'
+        )) : target;
+        const visible = match.filter({visible:true}).first();
+        // 0.5.32: stop waiting when the page has stopped changing for 3 s with nothing loading (the text will not come,
+        // e.g. "129 of 129" when the page ends with "All 129 entries loaded"), and say what the page shows instead
+        let quietStop = false, settled = false;
+        const quiet = (async () => {
+          const t0 = Date.now(); let last = t0, sig = '';
+          while (!settled && Date.now() - t0 < ms - 600) {
+            await new Promise((r) => setTimeout(r, 500));
+            const now = await page.evaluate(() => {
+              const re = /(?<![\w-])(loading|please wait|caricamento|chargement|cargando|wird geladen)(?![\w-])/i;
+              const b = document.body;
+              return (b ? b.innerText.length : 0) + '/' + document.getElementsByTagName('*').length + '/' + (b && re.test(b.innerText.slice(0, 20000)) ? 'L' : '');
+            }).catch(() => 'x');
+            if (now !== sig || now.endsWith('L')) { sig = now; last = Date.now(); continue; }
+            if (Date.now() - last >= 3000 && Date.now() - t0 >= 4000) { quietStop = true; return; }
+          }
+        })();
+        await Promise.race([visible.waitFor({ state: 'visible', timeout: ms }), quiet.then(() => { if (quietStop) throw new Error('quiet'); return new Promise(() => {}); })])
+          .finally(() => { settled = true; })
           .catch(async () => {
-            const n = await page.getByText(t).count().catch(() => 0);
+            const n = await match.count().catch(() => 0);
             const s = ms >= 1000 && ms % 1000 === 0 ? `${ms / 1000} s` : `${ms} ms`;
-            throw new Error(n ? `testo "${t}" presente (${n}) ma non visibile entro ${s}` : `testo "${t}" non apparso entro ${s}`);
+            if (quietStop) {
+              const shows = await page.evaluate(() => [...document.querySelectorAll('p,span,div,li,strong,small,em,h1,h2,h3,output,[role=status]')]
+                .filter((e) => e.childElementCount === 0 && e.textContent.trim().length > 2 && e.textContent.length < 80 && e.getClientRects().length &&
+                  /\b(loaded|complete|completed|finished|done|ready|no more|end of|results?|entries|items|of \d)/i.test(e.textContent))
+                .slice(0, 3).map((e) => e.textContent.replace(/\s+/g, ' ').trim())).catch(() => []);
+              throw new Error((this.cfg.readEnglish ? `${JSON.stringify(t)} did not appear and the page stopped changing` : `testo "${t}" non apparso e la pagina ha smesso di cambiare`) +
+                (shows.length ? (this.cfg.readEnglish ? '; the page shows: ' : '; la pagina mostra: ') + shows.map((x) => JSON.stringify(x)).join(', ') : '') + await this.controlHint(page));
+            }
+            throw new Error((this.cfg.readEnglish ? `${JSON.stringify(t)} not visible within ${s}` : n ? `testo "${t}" presente (${n}) ma non visibile entro ${s}` : `testo "${t}" non apparso entro ${s}`)+await this.controlHint(page)+
+              (postAction ? '. For unknown targets use wait:"change" after click.' : ''));
           });
         // la riga vista va nella risposta: un messaggio di esito puo' sparire prima della fine dei passi
-        const seen = await page.getByText(t).filter({ visible: true }).first().innerText({ timeout: 1000 }).then((x) => x.replace(/\s+/g, ' ').trim(), () => '');
+        const seen = await visible.innerText({ timeout: 1000 }).then((x) => x.replace(/\s+/g, ' ').trim(), () => '');
         await after(800);
-        if (seen && seen.length <= 160) return { note: `visto "${seen}"` };
+        if (seen && seen.length <= 160) return { note: (this.cfg.readEnglish?'Seen ':'visto ')+JSON.stringify(seen) };
         return;
       }
       case 'goto': {
         const u = this.checkUrl(String(st.goto), { strip: true });
-        ({ page } = await this.nav(page, u));
+        ({ page } = await this.navTo(page, u));
         await after(8000, 300);
         const ck = await this.dismissCookies(page);
         const pop = await this.dismissPopup(page);
@@ -2424,22 +3848,28 @@ export class Session {
         return { note: `caricati ${files.length} file${how}` };
       }
       case 'find': {
-        const t = await this.read({ mode: 'find', query: String(st.find), max: st.max || 10 });
+        const t = await this.read({ mode: 'find', query: String(st.find), links:st.links, offset:st.offset, max:st.max || (st.links ? 6 : 10) });
         this.stats.observations--;
-        return { note: `testo con "${st.find}":\n${t}` };
+        return { note: (this.cfg?.readEnglish ? `text with "${st.find}":\n` : `testo con "${st.find}":\n`) + t };
       }
       case 'read': {
         const ref = typeof st.target === 'string' ? st.target : undefined;
         if (st.read === 'describe') {
           if (!ref) return { note: await this.formFields() };
-          const t = await this.read({ mode: 'describe', ref });
+          const t = await this.read({ mode: 'describe', ref, offset: st.offset, max: st.max });
           this.stats.observations--;
           return { note: `${ref}:\n${t}` };
         }
+        if (st.read === 'progress' || st.read === 'style') {
+          const note = await this.read({mode:st.read,selector:st.selector,timeout:st.timeout});
+          this.stats.observations--;
+          return {note};
+        }
         const mode = ['table', 'cards', 'fields'].includes(st.read) ? st.read : 'text';
-        const t = await this.read({ mode, ref, selector: typeof st.selector === 'string' ? st.selector : undefined, max: st.max, links: st.links, query: st.query, sort: st.sort, filter: st.filter, maxPrice: st.maxPrice });
+        const groups = [];
+        const t = await this.read({ mode, ref, summary:st.summary, section: st.section, column: st.column, offset: st.offset, selector: typeof st.selector === 'string' ? st.selector : undefined, max: st.max, links: st.links, query: st.query, sort: st.sort, filter: st.filter, maxPrice: st.maxPrice }, groups);
         this.stats.observations--;
-        return { note: `${{ table: 'tabella', cards: 'schede', text: 'testo', fields: 'campi' }[mode]}:\n${t}` };
+        return { groups, note: mode === 'cards' ? t : `${this.cfg.readEnglish ? mode : { table: 'tabella', text: 'testo', fields: 'campi' }[mode]}:\n${t}` };
       }
       case 'dialog': {
         if (st.dialog === 'accept') {
@@ -2467,10 +3897,31 @@ export class Session {
         fs.rmSync(tmp, { force: true });
       }
     };
+    // 0.5.34: redirects are followed one hop at a time; every hop is checked against the allowed domains before it is
+    // requested, at most 10 hops, no address twice; 403 and 429 are reported as the site's answer, without a second request
     const fetchPdf = async (u) => {
-      const res = await this.ctx.request.get(u, { timeout: 30000 });
-      if (!res.ok()) throw new Error(`PDF non scaricabile: HTTP ${res.status()}`);
-      return fromBuf(await res.body(), u);
+      if (/^https?:/i.test(u) && !this.allowedUrl(u)) throw this.outsideError(u, u, 'navigation');
+      const seen = new Set([u]);
+      let cur = u;
+      for (;;) {
+        const res = await this.ctx.request.get(cur, { timeout: 30000, maxRedirects: 0 });
+        const st = res.status(), loc = res.headers().location;
+        if (st >= 300 && st < 400 && loc) {
+          let next;
+          // 0.5.34 (S10): the hop is shown without query and fragment
+          try { next = new URL(loc, cur).href; } catch { throw new Error(`PDF non scaricabile: redirect non valido da ${bareUrl(cur)}`); }
+          if (!/^https?:/i.test(next)) throw new Error(`PDF non scaricabile: redirect non valido da ${bareUrl(cur)}`);
+          if (!this.allowedUrl(next)) throw this.outsideError(cur, next);
+          if (seen.has(next)) throw this.redirectError('loop', u, next, seen.size);
+          if (seen.size > 10) throw this.redirectError('many', u, u, seen.size);
+          seen.add(next);
+          cur = next;
+          continue;
+        }
+        if (st === 403 || st === 429) throw this.refusedError(st, cur, res.headers()['retry-after']);
+        if (!res.ok()) throw new Error(`PDF non scaricabile: HTTP ${st}`);
+        return fromBuf(await res.body(), cur);
+      }
     };
     const q = (query || '').trim().replace(/^~(?=$|[\\/])/, os.homedir());
     if (q && /^https?:/i.test(q)) {
@@ -2498,17 +3949,102 @@ export class Session {
   }
 
   // ---------- tool: read ----------
-  async read(o = {}) {
+  async read(o = {}, groups) {
+    this.stats.reads++;
+    if (this.cfg.lab && (o.js !== undefined || o.mode === 'outline')) return readWithCode(this, o);
+    if (this.cfg.lab && o.follow !== undefined) throw new Error('follow needs js: the code to run on each linked page, e.g. {"url":"…","follow":"a.product","js":"return {name:text(\'h1\'),price:text(\'.price\')}"}');
+    // several pages without js: the ordinary read of each one, three at a time, one section per address
+    if (this.cfg.lab && Array.isArray(o.urls) && o.urls.length && o.urls.length <= 30 && o.fields === undefined && o.next === undefined && o.pages === undefined && (o.selector === undefined || (o.mode && o.mode !== 'text')) &&
+        ['text', 'find', 'table', 'cards', 'fields'].includes(o.mode || 'text') && o.urls.every((u) => typeof u === 'string' && u.trim())) {
+      const { urls, ...rest } = o, out = [], each = Math.max(400, Math.floor((o.max || 9000) / urls.length));
+      for (let i = 0; i < urls.length; i += 3)
+        out.push(...await Promise.all(urls.slice(i, i + 3).map((url) => this.read({ ...rest, url, max: each }, groups).catch((e) => 'Error: ' + String(e?.message || e).split('\n')[0]))));
+      return out.map((t, i) => '## ' + urls[i] + '\n' + t).join('\n\n');
+    }
+    // urls + selector keeps the 0.5.25 text group read; without selector, fields or js there is nothing to return
+    if (this.cfg.lab && o.fields === undefined && ((o.urls !== undefined && o.selector === undefined) || o.next !== undefined || o.pages !== undefined))
+      throw new Error('urls, next and pages need js (JavaScript that returns JSON), e.g. {"urls":[...],"js":"return $$(\'.item\').map(e=>text(e))"}');
+    if ((o.fields!==undefined && (typeof o.fields==='object' || o.mode!=='fields')) || o.next!==undefined || o.pages!==undefined) {
+      if (!this.cfg.records) throw new Error('Structured reading disabled');
+      return readRecords(this,o);
+    }
+    // 0.5.30: without the experimental batch reader, urls is the JSON rows path: say how to use it
+    if (o.urls!==undefined && !this.cfg.readBatch && this.cfg.records)
+      throw new Error('urls reads 1–30 static pages as JSON rows: add fields, e.g. {"urls":[...],"fields":{"id":"h2","value":"dd"}} (one row per page without selector)');
+    if (o.urls!==undefined) return readLinkedPages(this,o);
+    if (o.mode==='find' && typeof o.query==='string' && /[\r\n]/.test(o.query))
+      o={...o,query:o.query.split(/[\r\n]+/).map(x=>x.trim()).filter(Boolean).join('|')};
     // describe senza ref ma con un selettore: e' una lettura del testo di quegli elementi
     if (o.mode === 'describe' && !o.ref && o.selector) o = { ...o, mode: 'text' };
+    // 0.5.31: describe with the url of another page shows its structure (laboratory) or reads its text
+    // 0.5.34 (Codex, 21/12): with fresh:true the tab's own url is treated the same way (the document is loaded again from its
+    // address); without fresh, describe with the tab's url describes the tab, like progress and style
+    if (o.mode === 'describe' && !o.ref && o.url && (!this.matchesTab(o.url) || o.fresh)) {
+      if (this.cfg.lab) return readWithCode(this, { url: o.url, mode: 'outline', fresh: o.fresh });
+      o = { ...o, mode: 'text' };
+    }
     const { mode = 'text', ref, selector, query, offset = 0, max, links, sort, filter, maxPrice, url } = o;
-    if (url && mode !== 'pdf') return this.readUrl(o);
+    if (mode==='table' && selector?.trim()==='@*' && !o.summary && !ref && !filterAlts(filter).length) {
+      const inventory = await this.read({...o, selector:'@0', filter:undefined, summary:false, column:undefined}, groups);
+      return 'Table index. For exact cell values use selector:"@*" with filter:"key1|key2".\n'+inventory;
+    }
+    if (o.summary && (mode!=='table' || offset || filter || o.column!=null || selector?.trim()==='@*' || selector?.trim()==='@0'))
+      throw new Error('summary requires a single unfiltered table without offset');
+    if (o.section != null && (!['text','table'].includes(mode) || selector || ref || typeof o.section !== 'string' || !o.section.trim()))
+      throw new Error('section requires text or table mode and a heading, #id or @N, without selector/ref');
+    if (o.column != null && (mode !== 'table' || !filter || !Number.isSafeInteger(o.column) || o.column < 1 || selector === '@0'))
+      throw new Error('column requires table mode, filter and a 1-based column number');
+    if (mode === 'progress' || mode === 'style') {
+      if (url && !this.matchesTab(url)) throw new Error('Use browse_open first. This mode reads the active tab.');
+      if (ref || !this.page || this.page.isClosed() || this.page.url()==='about:blank')
+        throw new Error('Requires an open tab and optional CSS selector, no ref');
+      if (mode === 'style' && !selector?.trim()) throw new Error('style requires a CSS selector');
+      const current = this.page;
+      const expected = current.url();
+      this.stats.observations++;
+      const timeout = Math.min(15000,Math.max(0,o.timeout ?? 15000));
+      const result = mode==='progress'
+        ? await evalIn(current.mainFrame(),P.progressInPage,{selector,timeout},timeout+3000)
+        : await evalIn(current.mainFrame(),P.styleInPage,selector,3000);
+      if (current!==this.page || current.isClosed() || current.url()!==expected) throw new Error('Page changed during read');
+      return mode==='progress' && o.timeout>timeout ? '[timeout capped at 15000 ms] '+result : result;
+    }
+    // describe of the tab's own url (without fresh, see above) describes the tab: its controls and refs belong to the tab
+    if (url && mode === 'describe' && this.matchesTab(url)) {
+      const current=this.page;
+      const expected=current.url();
+      const text=await this.read({...o,url:undefined},groups);
+      if (this.page!==current || current.isClosed() || current.url()!==expected) throw new Error('Page changed during read');
+      return text;
+    }
+    if (url && mode !== 'pdf') {
+      const current = this.page;
+      const acted = this.actedOn(url);
+      const served = acted && await this.tabServes(url, o.fresh);
+      if (served && !ref && ['text','table','cards','fields','find'].includes(mode) && (mode !== 'fields' || query)) {
+        const expected = current.url();
+        // A reusable document: the live tab, with the filters the caller applied, without crossing a navigation.
+        const text = await this.read({...o, url:undefined, links:links ?? (mode === 'cards')}, groups);
+        if (this.page !== current || current.isClosed() || current.url() !== expected ||
+            this.interacted.get(current) !== expected) throw new Error('Page changed during read. Check browse_view.');
+        return '[current tab]\n' + text;
+      }
+      const text = await this.readUrl(o);
+      // 0.5.34 (Codex, 21/12): after an action in the tab, a fresh read or a page that may not be reused comes from the address
+      if (acted && !served) return this.bypassNote(o.fresh) + '\n' + text;
+      return text;
+    }
+    if (mode !== 'pdf' && this.cfg.mode === 'launch' &&
+        (!this.ctx || (this.page && !this.page.isClosed() && this.page.url() === 'about:blank')))
+      throw new Error(this.cfg.readEnglish ? 'No page open. Repeat url or use browse_open.' : 'nessuna pagina aperta: ripeti con url oppure usa browse_open. Una lettura con url non cambia la scheda attiva');
     const page = await this.ensure();
     this.stats.observations++;
     let frame = page.mainFrame();
+    let allowSuggestions = false;
     if (ref) {
       const snap = await this.collect();
       const it = snap.items.find((i) => i.id === ref);
+      allowSuggestions = !!it && !it.s;
       if (it) frame = it.frame;
       else {
         const m = /^(f\d+)/.exec(ref);
@@ -2529,10 +4065,25 @@ export class Session {
       await this.settle(page, 600, 120);
     }
     if (mode === 'cards') {
+      const cover = !!groups && !!(offset || max || filter || maxPrice != null);
+      const options = { en:this.cfg.readEnglish,offset, max, sort, filter, maxPrice };
+      // Solo dati grezzi della scheda corrente, mai risultati già ordinati o filtrati.
+      const track = !ref && !groups && page.frames().length === 1 && this.cfg.mode === 'launch';
+      const entry = this.cardCache.get(page);
+      if (o.fresh) this.cardCache.delete(page);
+      if (track && !o.fresh && entry && entry.selector === selector && entry.links === !!links &&
+          entry.data.state.url === page.url() && Date.now() - entry.at < 2000 && !this.net.get(page)?.size) {
+        const valid = await evalIn(frame, x =>
+          window.__cbRevision === x.revision && performance.timeOrigin === x.time &&
+          location.href === x.url && innerWidth === x.width && innerHeight === x.height &&
+          scrollX === x.x && scrollY === x.y && document.readyState === 'complete' &&
+          !document.getAnimations().some(a => a.playState === 'running'), entry.data.state, 500).catch(() => false);
+        if (valid) return cardsOut(entry.data, options);
+      }
       if (!ref) await this.collect();
       const once = async () => {
         await evalIn(frame, P.priceHelperInPage, undefined, 3000).catch(() => {});
-        return evalIn(frame, P.readCardsInPage, { ref, selector, links: !!links }, 15000);
+        return evalIn(frame, P.readCardsInPage, { records:this.cfg.records, en:this.cfg.readEnglish, ref, selector, links: !!links, cover, track }, 15000);
       };
       let r = await once();
       if (r.err && !selector) {
@@ -2546,111 +4097,87 @@ export class Session {
         }
       }
       if (r.err) throw new Error(r.err);
-      return cardsOut(r, { offset, max: max || 20, sort, filter, maxPrice });
+      if (cover) for (const item of r.items) if (item.group) groups.push(item.group);
+      if (track && r.state) this.cardCache.set(page, { data: r, selector, links: !!links, at: Date.now() });
+      return cardsOut(r, options);
     }
     if (mode === 'fields') {
       if (!query) return this.formFields();
       await evalIn(frame, P.priceHelperInPage, undefined, 3000).catch(() => {});
       const d = await evalIn(frame, P.specPairsInPage, undefined, 10000);
       const u = page.url();
-      this.cacheSet(u, 'spec', d);
+      // Live fields can reflect a selected variant or a private form.
       return this.fieldsOut(d, query, u);
     }
     if (mode === 'find') {
       if (!query) throw new Error('serve "query"');
       const hits = [];
+      const limit = links ? Math.min(6,max || 6) : max || 20;
+      let matched = 0;
       for (const f of page.frames()) {
         try {
-          const r = await evalIn(f, P.findTextInPage, { query, max: max || 20 }, 4000);
+          const r = await evalIn(f, P.findTextInPage, {
+            query, links, max:limit + 1 - hits.length, skip:Math.max(0, offset - matched)
+          }, 4000);
+          matched += r.matched;
           hits.push(...r.hits);
         } catch {}
-        if (hits.length >= (max || 20)) break;
+        if (hits.length > limit) break;
       }
-      if (hits.length) return hits.slice(0, max || 20).join('\n');
+      if (matched) return findPage(hits, limit, offset);
       // frase intera assente: righe con le singole parole (cornice principale)
-      const w = await evalIn(page.mainFrame(), P.findTextInPage, { query, max: max || 20, words: true }, 4000).catch(() => null);
-      if (w && w.words && w.hits.length) return `nessuna riga contiene "${query}"; righe con le singole parole (prima quelle con piu' parole):\n` + w.hits.join('\n');
-      return `nessuna riga contiene "${query}"`;
+      const body = await evalIn(page.mainFrame(), P.bodyTextInPage, undefined, 4000).catch(()=>'');
+      return wordLines(body.split('\n'), query, limit, this.cfg.readEnglish, offset);
     }
     if (mode === 'describe') {
       // senza ref: i campi del modulo con i valori (come read fields senza query); con un selettore: il testo trovato
       if (!ref && !selector) return this.formFields();
-      const r = await frame.evaluate(P.describeInPage, ref);
+      const r = await frame.evaluate(P.describeInPage, { id: ref, offset, max, allowSuggestions });
       if (r.err) throw new Error(r.err);
       const o = [`${r.tag}${r.type ? '[' + r.type + ']' : ''}`];
       if (r.text) o.push('testo: ' + r.text);
-      if (r.value !== undefined) o.push('valore: ' + r.value);
+      if (r.suggestions) {
+        const { rows, total } = r.suggestions;
+        const end = offset + rows.length;
+        o.push('value=' + JSON.stringify(r.value));
+        o.push('suggestions (' + (rows.length ? (offset + 1) + '-' + end + '/' : '') + total + '): ' + JSON.stringify(rows));
+        if (end < total) o.push('More suggestions · offset:' + end);
+      } else if (r.value !== undefined) o.push('valore: ' + r.value);
       if (r.selected) o.push('selezionato: ' + r.selected.join(', '));
-      if (r.options) o.push(`opzioni (${r.options.length}): ` + r.options.join(' | '));
+      if (r.options) {
+        const count = r.optionCount > r.options.length ? `${r.options.length} di ${r.optionCount}` : r.options.length;
+        o.push(`opzioni (${count}): ${optionList(r.options)}`);
+      }
       if (r.href) o.push('href: ' + r.href);
       if (r.box) o.push(`box (0-1): left ${r.box.l} top ${r.box.t} right ${r.box.r} bottom ${r.box.b}${r.box.in ? '' : ' (fuori dalla vista)'}`);
       return o.join('\n');
     }
-    // filtro locale (prima del modello): solo le righe pertinenti, l'intestazione della tabella resta
-    const alts = mode === 'table' || mode === 'text' ? filterAlts(filter) : [];
-    if (mode === 'table' && alts.length) {
-      const r = await frame.evaluate(P.readTableInPage, { ref, selector, offset: 0, maxRows: 5000 });
-      if (r.err) throw new Error(r.err);
-      const hits = r.rows.slice(1).filter((l) => matchesFilter(l, alts));
-      const shown = hits.slice(offset, offset + (max || 40));
-      const more = hits.length - offset - shown.length;
-      if (!hits.length) return `nessuna riga della tabella (${r.total}) contiene "${filter}"`;
-      return `righe con "${filter}": ${shown.length} di ${hits.length} (tabella: ${r.total})\n` + [r.rows[0], ...shown].join('\n') + (more > 0 ? `\n… altre ${more} (offset:${offset + shown.length})` : '');
-    }
-    if (mode === 'text' && alts.length) {
-      const r = await frame.evaluate(P.readTextInPage, { ref, selector, offset: 0, maxChars: 400000 });
-      if (r.err) throw new Error(r.err);
-      const lines = r.text.split(/\n+/).map((l) => l.trim()).filter(Boolean);
-      const hits = lines.filter((l) => matchesFilter(l, alts));
-      if (!hits.length) return `nessuna riga del testo contiene "${filter}"`;
-      const cap = max || 3000;
-      const out = [];
-      let n = 0;
-      let k = offset;
-      for (; k < hits.length && n + hits[k].length <= cap; k++) {
-        out.push(hits[k]);
-        n += hits[k].length + 1;
-      }
-      if (!out.length && k < hits.length) out.push(hits[k++].slice(0, cap));
-      return `righe con "${filter}": ${out.length} di ${hits.length}\n` + out.join('\n') + (k < hits.length ? `\n… altre ${hits.length - k} (offset:${k})` : '');
-    }
-    if (mode === 'table') {
-      const r = await frame.evaluate(P.readTableInPage, { ref, selector, offset, maxRows: max || 40 });
-      if (r.err) throw new Error(r.err);
-      const more = r.total - offset - r.rows.length;
-      return `righe ${offset + 1}-${offset + r.rows.length} di ${r.total}\n` + r.rows.join('\n') + (more > 0 ? `\n… altre ${more} (offset:${offset + r.rows.length})` : '');
-    }
-    let r = await frame.evaluate(P.readTextInPage, { ref, selector, offset, maxChars: max || 3000, full: !!max });
+    const window = windowFor({...o, en:this.cfg.readEnglish});
+    const r = await frame.evaluate(mode === 'table' ? P.readTableInPage : P.readTextInPage, {...window.args, records:this.cfg.records});
     if (r.err) throw new Error(r.err);
-    // resto breve: meglio darlo subito che costringere a un'altra chiamata
-    if (!max && r.total - offset - r.text.length > 0 && r.total - offset - r.text.length <= 1500) r = await frame.evaluate(P.readTextInPage, { ref, selector, offset, maxChars: 4500 });
-    const more = r.total - offset - r.text.length;
-    const cut = r.cut > 200 && !offset ? `[solo contenuto principale: esclusi ${r.cut} caratteri di menu e link; selector:"body" per tutto]\n` : '';
+    if (mode === 'table' || r.lines) return window.format(r);
+    const cut = r.cut > 200 && !offset && this.cfg.readEnglish ? '[main text only, selector:"body" for all]\n' : r.cut > 200 && !offset ? `[solo contenuto principale: esclusi ${r.cut} caratteri di menu e link; selector:"body" per tutto]\n` : '';
     // pagina intera: anche il testo degli iframe grandi (pannello del risultato, modulo incorporato), che prima restava fuori
     let inner = '';
-    if (!ref && (!selector || /^\s*(body|html|:root)\s*$/i.test(selector)) && !offset && frame === page.mainFrame()) {
+    if (!o.section && !r.matchedTitle && !ref && (!selector || /^\s*(body|html|:root)\s*$/i.test(selector)) && !offset && frame === page.mainFrame()) {
       for (const x of await this.bigFrames(page)) {
         const t = await evalIn(x.f, P.readTextInPage, { offset: 0, maxChars: 1500 }, 3000).catch(() => null);
         const tx = t && !t.err ? String(t.text || '').trim() : '';
         if (tx.length >= 20 && !r.text.includes(tx.slice(0, 80))) inner += `\n[iframe ${x.name}]\n${tx}`;
       }
     }
-    return cut + r.text + (more > 0 ? `\n… altri ${more} caratteri (offset:${offset + r.text.length})` : '') + inner;
+    return cut + window.format(r) + inner;
   }
 
-  cacheSet(url, kind, v) {
-    const k = String(url).replace(/#.*$/, '');
-    const e = this.cache.get(k) || {};
-    e[kind] = { at: Date.now(), v };
-    this.cache.delete(k);
-    this.cache.set(k, e);
-    while (this.cache.size > 30) this.cache.delete(this.cache.keys().next().value);
-  }
-
-  cacheGet(url, kind, ttl = 600000) {
-    const e = this.cache.get(String(url).replace(/#.*$/, ''));
-    const x = e && e[kind];
-    return x && Date.now() - x.at < ttl ? x.v : null;
+  // 0.5.34: every stored view carries the stamp of the page it came from; a view without a valid stamp is never served
+  cacheSet(url, kind, value, stamp) { if (stamp) this.cache.put(url,kind,value,stamp); }
+  cacheHas(url, kind) { return !!this.cache.lookup(url,kind); }
+  async cacheGet(url, kind, ttl) {
+    const x = this.cache.entry(url, kind, ttl);
+    if (!x) return null;
+    if (await this.policy.valid(x.stamp, url)) return x.v;
+    this.cache.delete(url);
+    return null;
   }
 
   /** Lo stesso modello letto su siti diversi con valori diversi: avviso, l'utente decide quale fonte vale. */
@@ -2675,166 +4202,444 @@ export class Session {
     const keys = String(query).split(/[,;|]/).map((s) => s.trim()).filter(Boolean).slice(0, 20);
     const out = [];
     const warn = [];
+    let missing = 0;
     for (const key of keys) {
       const v = fieldOf(d, key);
-      out.push(`${key}: ${v === null ? 'non trovato' : v}`);
+      if (v===null) missing++;
+      out.push(`${key}: ${v === null ? (this.cfg.readEnglish?'not found':'non trovato') : v}`);
       if (v !== null) {
         const w = this.fact(d.title, url, key, v);
         if (w) warn.push(w);
       }
     }
-    const miss = out.filter((l) => l.endsWith(': non trovato')).length;
-    return (
-      (d.title ? d.title + '\n' : '') +
-      out.join('\n') +
-      (warn.length ? '\n' + warn.join('\n') : '') +
-      (miss && miss === keys.length ? `\n(nessuna chiave trovata tra ${d.pairs.length} coppie: prova mode "find" con una parola)` : '')
-    );
+    const showTitle = d.title && !out.some(line=>line.endsWith(': '+d.title));
+    if (showTitle) out.unshift(d.title);
+    if (missing && missing===keys.length) warn.push(this.cfg.readEnglish
+      ? 'No matching fields. Try find.'
+      : '(nessuna chiave trovata tra '+d.pairs.length+' coppie: prova mode "find" con una parola)');
+    return [...out,...warn].join('\n');
   }
 
-  /**
-   * Lettura di un altro URL in una scheda di sfondo (o dalla cache se letto da meno di 10 minuti):
-   * la pagina attiva non cambia e piu' letture possono andare insieme.
-   */
-  async readUrl({ url, mode = 'text', query, offset = 0, max, sort, filter, maxPrice, fresh, selector }) {
+  // La scheda resta condivisibile solo durante la navigazione. Ogni lettore
+  // estrae i propri dati e l'ultimo chiude la scheda, anche in caso di errore.
+  // getOnly: no document request other than GET leaves the page (the laboratory's check of hidden text). held: the tabs of a check,
+  // which closes the ones still loading when it ends (a tab that gets its turn after that does not load)
+  // watch: an ordinary read whose page may be kept open once copied (holdPage)
+  async loadReadPage(u, fresh, { getOnly = false, watch = false, held = null } = {}) {
+    this.stats.loads++;
+    let page = await this.bgPage(fresh ? undefined : new URL(u).origin);
+    try {
+      if (held?.done) throw new Error('the check has ended');
+      held?.pages.add(page);
+      let resp;
+      if (this.cfg.lightRead && this.cfg.mode==='launch' && !fresh && !this.lightPages.has(page)) {
+        await configureLightRead(page);
+        this.lightPages.add(page);
+      }
+      // A pagehide handler can write state on the way out. Clear only the
+      // private tab's per-document state before page code on a reused tab.
+      // 0.5.34: domain hook on every document of the read; the HTTP cache is skipped for fresh and for reads with an identity
+      const guard = await this.guardPage(page, { bypass: await this.policy.bypassFor(u, fresh), getOnly, ...(watch && { install: true }) });
+      if (getOnly && !guard?.active) throw new Error('the page could not be opened for reading only');
+      const reset = this.recycled.has(page) && await page.addInitScript(() => {
+        if (window === top) {
+          window.name = '';
+          try { sessionStorage.clear(); } catch {}
+        }
+      });
+      // getOnly: a form the page submits by itself (POST) is not sent, in this tab or in a new one (target=_blank would leave the
+      // hook's sight); the page's own submit handlers still run
+      // (on every document of the tab, which is closed when the check ends)
+      if (getOnly || (watch && guard?.active)) {
+        await page.addInitScript(readerPage, getOnly);
+        this.readers.add(page);
+        // a window it opens anyway goes with it
+        if (getOnly) page.on('popup', (w) => { w.close().catch(() => {}); });
+      }
+      const tNav = Date.now();
+      try { ({ page, resp } = await this.nav(page, u)); }
+      finally { if (reset) await reset.dispose(); }
+      const calm = this.settle(page, 6000, 200, 200, 0, resp?.status() === 200);
+      let gaveUp = false;
+      if (!getOnly) await calm;
+      else {
+        // a page kept from sending what it needs would never finish: it gets a moment more, for what does not depend on that
+        let over = false;
+        const stuck = (async () => {
+          while (!over && !page.isClosed()) {
+            const held = await page.evaluate(() => !!window.__cbNeeds).catch(() => false);
+            await new Promise((ok) => setTimeout(ok, held ? 1200 : 150));
+            if (held) { gaveUp = true; return; }
+          }
+        })();
+        calm.catch(() => {});
+        try { await Promise.race([calm, stuck]); } finally { over = true; }
+      }
+      // 0.5.34: a script or a meta refresh sent the page to an excluded host (or the navigation failed): never read the error page
+      if (/^chrome-error:/.test(page.url())) {
+        const b = this.blockedSince(page, tNav);
+        if (b) throw this.outsideError(u, b, 'navigation');
+        throw new Error(this.cfg.readEnglish ? `Navigation failed at ${hostOf(u)}: the page moved to an address the browser could not load` : `Navigazione non riuscita su ${hostOf(u)}: la pagina si è spostata su un indirizzo che il browser non ha caricato`);
+      }
+      // 0.5.34 (R1): second line of defence, never reached while the hook works: a page that ended up outside the allowed
+      // domains is not read (the message does not claim that no request was sent)
+      if (this.cfg.allowed.length && /^https?:/i.test(page.url()) && !this.allowedUrl(page.url())) {
+        const e = new Error(this.cfg.readEnglish ? `${hostOf(u)} moved to ${hostOf(page.url())}, outside the allowed domains (${this.cfg.allowed.join(', ')}): not read`
+          : `${hostOf(u)} si è spostata su ${hostOf(page.url())}, fuori dai domini consentiti (${this.cfg.allowed.join(', ')}): non letta`);
+        e.outside = true;
+        throw e;
+      }
+      const ch = await this.challenge(page);
+      let st = resp ? resp.status() : 0;
+      // 0.5.34: on a 403/429 page the HTTP status decides the message (below), not the text of the page
+      if (ch && ch.block && !(ch.hard && (st === 403 || st === 429))) {
+        const en = this.cfg.readEnglish;
+        throw Object.assign(new Error(ch.hard ? (en ? `the site ${hostOf(u)} blocked the browser: use another source` : `il sito ${hostOf(u)} ha bloccato il browser: usa un'altra fonte`)
+          : (en ? `${hostOf(u)} asks for a verification (${ch.kind}): open it with browse_open to solve it` : `${hostOf(u)} chiede una verifica (${ch.kind}): aprila con browse_open per risolverla`)), { challenge: true });
+      }
+      // 0.5.34: a rate limit is the site's answer: said at once, with its Retry-After, and never asked again; a 403 page that
+      // says access is denied is not a check page that reloads itself: said at once too
+      if (st === 429) throw this.refusedError(429, u, resp.headers()['retry-after']);
+      if (st === 403 && ch?.hard) throw this.refusedError(403, u, resp.headers()['retry-after']);
+      // pagina di controllo che si ricarica da sola (HTTP 428/403 che scrive un cookie e ricarica): conta il documento finale
+      if (st >= 400 && st !== 404 && st !== 410) {
+        const t0 = Date.now();
+        while (Date.now() - t0 < 6000) {
+          await new Promise((r) => setTimeout(r, 500));
+          const now = await page.evaluate(() => { const n = performance.getEntriesByType('navigation')[0]; return (n && n.responseStatus) || 0; }).catch(() => 0);
+          if (now && now < 400) {
+            st = now;
+            await this.settle(page, 6000, 200, 200);
+            break;
+          }
+        }
+      }
+      if (st === 403) throw this.refusedError(403, u, resp?.headers()['retry-after']);
+      if (st >= 400 && this.cfg.readEnglish) throw new Error('HTTP '+st+' at '+hostOf(u)+'. Check the URL against links on the source page.');
+      if (st >= 400) throw new Error(`HTTP ${st}: pagina inesistente o non accessibile (${u})`);
+      // 0.5.32 (d2): a page that still shows "Loading…" after settling (content drawn by a timer) is read when it is gone
+      if (!gaveUp) await waitLoaded(page, 8000);
+      return page;
+    } catch (error) {
+      await this.bgClose(page);
+      throw error;
+    }
+  }
+
+  canReadOpened(opened) {
+    const {page,url}=opened;
+    const net=this.net.get(page);
+    return this.opened===opened && page===this.page && !page.isClosed() && page.url()===url &&
+      Date.now()-opened.at<30000 && !net?.size && !net?.refused && !this.privatePages.has(page) &&
+      !this.delayed.get(page)?.startsWith('Content pending');
+  }
+
+  // Acquire data from the observed document, then use the regular URL
+  // formatter. Never substitute an interactive tab view for a URL result.
+  async readOpened(u, kind, sel, window, linkQuery) {
+    const opened = this.opened;
+    if (opened?.url !== u || kind === 'spec') return null;
+    const { page, url, mut, revision, originTime, searched } = opened;
+    const valid = () => this.canReadOpened(opened);
+    // 0.5.34: the tab keeps running after it was opened: a later answer of the page that may not be stored (xhr no-store,
+    // a cookie) also takes the tab out of reuse
+    if (!valid() || !(await this.policy.valid(opened.stamp, u)) || !(await this.policy.verdict(opened.page)).ok) return null;
+    const frame = page.mainFrame();
+    const stamp = { url, mut, revision, originTime };
+    let data;
+    if (kind === 'cards') {
+      await evalIn(frame, P.priceHelperInPage, undefined, 3000);
+      data = await evalIn(frame, P.readCardsInPage, { records:this.cfg.records, opened: stamp, en: this.cfg.readEnglish, links: true, selector: sel }, 3000);
+      if (data?.items) data.items = data.items.map(it => ({ ...it, row: noRefs(it.row) }));
+    } else {
+      const fn = linkQuery ? P.openLinksInPage : kind === 'table' ? P.readTableInPage : P.readTextInPage;
+      const args = { records:this.cfg.records, ...window?.args, ...linkQuery, opened: stamp, bodyOnly: kind === 'body' && !linkQuery };
+      data = await evalIn(frame, fn, args, 3000);
+      if (linkQuery && data?.text) data.text = noRefs(data.text);
+    }
+    if (!data || data.changed || data.err || !valid()) return null;
+    this.stats.tabReads++;
+    // Keep the existing header and cache policy for ordinary text/table
+    // windows. New paths have a URL header and never persist live state.
+    if (searched || this.delayed.has(page) || (!window && !linkQuery)) return { ...data, transient: true };
+    const out = { ...data, fromOpen: true };
+    Object.defineProperty(out, 'stamp', { value: opened.stamp, enumerable: false, configurable: true });
+    return out;
+  }
+
+  async loadReadData(u, kind, sel, window, fresh, jobs, linkQuery) {
+    try {
+      return await this.loadReadDataOnce(u, kind, sel, window, fresh, jobs, linkQuery);
+    } catch (e) {
+      // 0.5.34: a reader that joined someone else's load of a page that may not be reused loads its own copy
+      if (e !== OWN_READ) throw e;
+      return this.loadReadDataOnce(u, kind, sel, window, fresh, new Map(), linkQuery, true);
+    }
+  }
+
+  async loadReadDataOnce(u, kind, sel, window, fresh, jobs, linkQuery, own = false) {
+    if (!fresh && !own && this.opened?.url === u) {
+      const data = await this.readOpened(u, kind, sel, window, linkQuery).catch(() => null);
+      if (data) return data;
+    }
+    // La mappa dei lavori identifica anche la generazione della cache.
+    // Una lettura fresh, una nuova apertura e URL diversi non si uniscono.
+    const share = !own && jobs && this.cfg.mode === 'launch' && (window || kind === 'body' || kind === 'cards' || kind === 'spec');
+    let load = share && this.readLoads.get(jobs);
+    const mine = !load;
+    if (!load) {
+      load = { ready: this.loadReadPage(u, fresh, { watch: this.atTab(u) }), readers: 0 };
+      if (share) this.readLoads.set(jobs, load);
+    }
+    load.readers++;
+    let c, page;
+    try {
+      try {
+        page = await load.ready;
+      } finally {
+        if (share && this.readLoads.get(jobs) === load) this.readLoads.delete(jobs);
+      }
+      const f = page.mainFrame();
+      // 0.6.0: the open tab is at this address: the page gets the time to give what the tab gives
+      const gap = await this.asTab(page, u, fresh, async (p) => {
+        const g = p.mainFrame();
+        if (kind === 'spec' || kind === 'cards') await evalIn(g, P.priceHelperInPage, undefined, 3000).catch(() => {});
+        if (kind === 'spec') return evalIn(g, P.specPairsInPage, undefined, 8000);
+        if (kind === 'cards') return (await evalIn(g, P.readCardsInPage, { records:this.cfg.records, en:this.cfg.readEnglish, links: true, selector: sel }, 8000)).items;
+        if (linkQuery) return (await evalIn(g, P.findTextInPage, {query:linkQuery.query, links:true, max:linkQuery.limit, skip:linkQuery.skip}, 8000)).hits;
+        if (kind === 'body') return evalIn(g, P.bodyTextInPage, undefined, 8000);
+        const r = await evalIn(g, kind === 'table' ? P.readTableInPage : P.readTextInPage, {...window.args, records:this.cfg.records}, 8000);
+        return kind === 'table' ? r.rows ?? r.text : r.text;
+      });
+      // 0.5.34: one decision for the page (main document, frames, xhr/fetch, cookies, authorization, expiry); every view
+      // kept from it carries its stamp
+      const verdict = await this.policy.verdict(page);
+      if (!mine && !verdict.ok) throw OWN_READ;
+      const reusable = verdict.ok;
+      const stamp = verdict.stamp;
+      const snapshot = reusable && !fresh && !sel && this.cfg.mode === 'launch' &&
+        !this.delayed.has(page) && !this.net.get(page)?.size;
+      const rememberText = (r, fallback = false) => {
+        const body = r.findBody;
+        delete r.findBody;
+        if (!snapshot || !r.complete || this.pendingReads.get(u) !== jobs) return;
+        const put = (key, value) => {
+          if (!jobs.has(key) && !this.cacheHas(u, key)) this.cacheSet(u, key, value, stamp);
+        };
+        if (typeof body === 'string') put('body', {text: body});
+        if (r.fullOutline) {
+          const text = r.outline.join('\n');
+          put(windowFor({section:'@0'}, true).baseKey, {text, total:text.length, start:0, complete:true});
+        }
+        if (fallback) put(windowFor({}, true).baseKey, r);
+      };
+      const fallbackText = async (spec) => {
+        if (!snapshot) return;
+        const plain = windowFor({}, true);
+        if (jobs.has(plain.baseKey) || this.cacheHas(u, plain.baseKey)) return;
+        const data = await evalIn(f, P.readTextInPage, {...plain.args, records:this.cfg.records, snapshot:true, verifySpec:!!spec}, 3000).catch(() => null);
+        if (data?.complete && !this.privatePages.has(page) && !this.net.get(page)?.size &&
+            (!spec || (page.url()===u && data.specRevision===spec.revision && data.specTime===spec.timeOrigin)))
+          rememberText(data, true);
+      };
+      if (kind === 'spec' || kind === 'cards') await evalIn(f, P.priceHelperInPage, undefined, 3000).catch(() => {});
+      if (kind === 'spec') {
+        c = await evalIn(f, P.specPairsInPage, undefined, 10000);
+        if (snapshot && c.companion && c.revision!=null && page.url()===u) await fallbackText(c);
+      }
+      else if (kind === 'cards') {
+        c = await evalIn(f, P.readCardsInPage, { records:this.cfg.records, en:this.cfg.readEnglish, links: true, selector: sel }, 15000);
+        if (c.err) {
+          await this.settle(page, 5000, 300);
+          await evalIn(f, P.priceHelperInPage, undefined, 3000).catch(() => {});
+          c = await evalIn(f, P.readCardsInPage, { records:this.cfg.records, en:this.cfg.readEnglish, links: true, selector: sel }, 15000);
+        }
+        if (c.err) {
+          await fallbackText();
+          throw new Error(c.err);
+        }
+        c.items = c.items.map((it) => ({ ...it, row: noRefs(it.row) }));
+      } else if (linkQuery) {
+        const result=await evalIn(f,P.findTextInPage,{query:linkQuery.query,links:true,max:linkQuery.limit,skip:linkQuery.skip},10000);
+        c={text:result.hits.map(noRefs).join('\n')};
+      } else if (kind === 'body') {
+        const plain = windowFor({}, true);
+        if (snapshot && !jobs.has(plain.baseKey) && !this.cacheHas(u, plain.baseKey)) {
+          const result = await evalIn(f, P.readTextInPage, {...plain.args, records:this.cfg.records, fromFind:true}, 10000);
+          c = { text: result.findBody };
+          rememberText(result, true);
+        } else {
+          c = { text: await evalIn(f, P.bodyTextInPage, undefined, 10000) };
+        }
+      } else {
+        const plain = kind === 'text' && !window.args.section && snapshot;
+        const companions = reusable && kind === 'table' && (!sel || sel === '@0' || sel === '@*') && !fresh &&
+          this.cfg.mode === 'launch' && !this.delayed.has(page) && !this.net.get(page)?.size;
+        c = await evalIn(f, kind === 'table' ? P.readTableInPage : P.readTextInPage,
+          {...window.args, records:this.cfg.records, snapshot:plain, companions}, 10000);
+        if (c.companions) {
+          if (this.pendingReads.get(u) === jobs) for (const table of c.companions) {
+            const key = windowFor({mode:'table', selector:'@'+table.selected}, true).baseKey;
+            if (!jobs.has(key) && !this.cacheHas(u, key)) this.cacheSet(u, key, table, stamp);
+          }
+          delete c.companions;
+        }
+        if (plain) rememberText(c);
+        if (c.err && kind === 'table') await fallbackText();
+        if (c.err) throw new Error(c.err + (sel ? ` (${sel})` : ''));
+      }
+      // 0.5.34 (N10): an answer that arrived while the text was extracted (an xhr / fetch no-store, a cookie) is checked again:
+      // then nothing read now is kept
+      const late = reusable && !(await this.policy.verdict(page)).ok;
+      if (late) this.cache.delete(u);
+      if (!reusable || late) c.private = true;
+      else Object.defineProperty(c, 'stamp', { value: stamp, enumerable: false, configurable: true });
+      if (page.url() !== u) c.source=safeSource(page.url());
+      if (this.delayed.has(page)) {
+        c.notice = this.delayed.get(page);
+        c.pending = c.notice.startsWith('Content pending');
+        if (c.pending) c.notice = 'Content pending. Use browse_open, then read without url.';
+      }
+      // less than the open tab gives: said, and not kept for the next reads (after an action the read has its own note)
+      if (gap) {
+        c.private = true;
+        if (!c.notice && !this.actedOn(u)) c.notice = this.gapNote();
+      }
+    } finally {
+      if (--load.readers === 0 && page) await this.releaseRead(page, c && !c.private && !fresh ? u : null);
+    }
+    return c;
+  }
+
+  async readUrl(options, own = false) {
+    const { url, mode = 'text', query, offset = 0, max, sort, filter, maxPrice, fresh, selector } = options;
+    // 0.5.34: order of arrival, taken before any wait (the cache check now waits for the browser's cookies)
+    const seq = this.readSeq = (this.readSeq || 0) + 1;
     const u = this.checkUrl(String(url), { strip: true });
     if (!['text', 'find', 'fields', 'cards', 'table'].includes(mode)) throw new Error('con "url": mode text, find, fields, cards o table');
     if (mode === 'fields' && !query) throw new Error('serve "query": chiavi separate da virgola');
     if (mode === 'find' && !query) throw new Error('serve "query"');
-    // selettore CSS: si legge solo cio' che corrisponde (conteggio + una riga per elemento), in cache per selettore
-    const sel = mode === 'text' && typeof selector === 'string' && selector.trim() ? selector.trim() : '';
-    // find cerca in tutta la pagina (anche intestazioni e pulsanti, come find sulla pagina aperta); text resta il contenuto principale
-    const kind = sel ? 'sel:' + (max ? 'full:' : '') + sel : mode === 'find' ? 'body' : { fields: 'spec', cards: 'cards', table: 'table' }[mode] || 'text';
-    let c = fresh ? null : this.cacheGet(u, kind);
+    const sel = selector?.trim() || undefined;
+    const window = mode === 'table' || mode === 'text' ? windowFor({ mode, en:this.cfg.readEnglish, selector: sel, section: options.section, summary:options.summary, query, column: options.column, offset, max, filter }, true) : null;
+    const kind = { fields: 'spec', find: 'body' }[mode] || mode;
+    // Cache a small block of link matches. The extra match proves continuation.
+    const linkLimit = Math.min(max || 6, 6);
+    const linkStart = Math.floor(offset/64)*64;
+    const linkQuery = mode==='find' && options.links
+      ? {query, skip:linkStart, limit:71} : null;
+    const key = linkQuery ? JSON.stringify(['links',linkQuery]) : window?.key || (kind === 'cards' ? JSON.stringify([kind, sel]) : kind);
+    if (fresh) {
+      // 0.5.34: every copy of the address, in every reuse point (lab copies, clicked states, the open tab) goes
+      this.policy.fresh(u);
+      this.cache.delete(u);
+      this.pendingReads.delete(u);
+      if (this.opened?.url === u) this.opened = null;
+    }
+    const base = window?.baseKey || key;
+    let c = own ? null : await this.cacheGet(u, base);
+    if (!own && base !== key && (!c || (window && !window.covers(c)))) c = await this.cacheGet(u, key);
+    if (window && !window.covers(c)) c = null;
     const cached = !!c;
+    if (cached) this.stats.cacheHits++;
     if (!c) {
-      let page = await this.bgPage();
-      try {
-        let resp;
-        ({ page, resp } = await this.nav(page, u));
-        await this.settle(page, 6000, 200, 200);
-        const ch = await this.challenge(page);
-        if (ch && ch.block)
-          throw new Error(ch.hard ? `il sito ${hostOf(u)} ha bloccato il browser: usa un'altra fonte` : `${hostOf(u)} chiede una verifica (${ch.kind}): aprila con browse_open per risolverla`);
-        let st = resp ? resp.status() : 0;
-        // pagina di controllo che si ricarica da sola (HTTP 428/403/429 che scrive un cookie e ricarica): conta il documento finale
-        if (st >= 400 && st !== 404 && st !== 410) {
-          const t0 = Date.now();
-          while (Date.now() - t0 < 6000) {
-            await new Promise((r) => setTimeout(r, 500));
-            const now = await page.evaluate(() => { const n = performance.getEntriesByType('navigation')[0]; return (n && n.responseStatus) || 0; }).catch(() => 0);
-            if (now && now < 400) {
-              st = now;
-              await this.settle(page, 6000, 200, 200);
-              break;
-            }
-          }
+      // I filtri condividono il caricamento, mai il risultato formattato. Una
+      // finestra parziale vale solo se copre filtro, offset e dimensione chiesti.
+      // 0.5.34: a fresh read always starts its own generation; a read that arrived before a fresh one does not join it, so
+      // it never takes the place of the fresh load (and the fresh one never shares an older load)
+      const cur = own ? null : this.pendingReads.get(u);
+      const jobs = own || fresh || !cur || cur.freshSeq > seq ? new Map() : cur;
+      if (fresh) jobs.freshSeq = seq;
+      if (!own && (fresh || !cur)) this.pendingReads.set(u, jobs);
+      const pending = jobs.get(base);
+      if (pending) {
+        const data = await pending.promise;
+        // 0.5.34: someone else's answer that may not be reused is not shared either
+        if (data.private) return this.readUrl(options, true);
+        if (window && ((data.multi && pending.key !== key) || (!data.complete && (pending.key !== key || !window.covers(data))))) {
+          // Il primo lettore ha già chiuso il caricamento. Ricontrolla la cache
+          // e condividi l'eventuale nuova finestra con gli altri lettori.
+          return this.readUrl(options);
         }
-        if (st >= 400) throw new Error(`HTTP ${st}: pagina inesistente o non accessibile (${u})`);
-        const f = page.mainFrame();
-        await evalIn(f, P.priceHelperInPage, undefined, 3000).catch(() => {});
-        if (kind === 'spec') c = await evalIn(f, P.specPairsInPage, undefined, 10000);
-        else if (kind === 'cards') {
-          c = await evalIn(f, P.readCardsInPage, { links: true }, 15000);
-          if (c.err) {
-            await this.settle(page, 5000, 300);
-            await evalIn(f, P.priceHelperInPage, undefined, 3000).catch(() => {});
-            c = await evalIn(f, P.readCardsInPage, { links: true }, 15000);
+        c = data;
+      } else {
+        const promise = this.loadReadData(u, kind, sel, window, fresh, jobs, linkQuery);
+        jobs.set(base, { key, promise });
+        try {
+          c = await promise;
+          const stamp = c.stamp;
+          if (!c.private && stamp && !c.pending && !c.transient && this.pendingReads.get(u) === jobs) {
+            // Conserva l'ordine del DOM anche se il filtro ha cambiato la priorità.
+            // Un indice o la selezione esplicita della stessa tabella non richiedono altre GET.
+            if (kind === 'table' && c.inventory) {
+              const { inventory, ...data } = c;
+              c = data;
+              const byIndex = n => windowFor({mode, selector:'@'+n}, true).baseKey;
+              this.cacheSet(u, byIndex(0), {start:0, total:inventory.length, rows:inventory, indexOnly:true, complete:true}, stamp);
+              if (c.complete) this.cacheSet(u, byIndex(c.selected), {...c, info:'', multi:false}, stamp);
+            }
+            this.cacheSet(u, window && c.complete && !c.multi ? base : key, c, stamp);
           }
-          if (c.err) throw new Error(c.err);
-          c.items = c.items.map((it) => ({ ...it, row: noRefs(it.row) }));
-        } else if (kind === 'table') {
-          c = await evalIn(f, P.readTableInPage, { offset: 0, maxRows: 400 }, 10000);
-          if (c.err) throw new Error(c.err);
-        } else if (kind === 'body') {
-          c = { text: await evalIn(f, P.bodyTextInPage, undefined, 10000) };
-        } else if (sel) {
-          c = await evalIn(f, P.readTextInPage, { selector: sel, offset: 0, maxChars: 80000, full: !!max }, 10000);
-          if (c.err) throw new Error(`${c.err} (${sel})`);
-        } else c = await evalIn(f, P.readTextInPage, { offset: 0, maxChars: 80000 }, 10000);
-        this.cacheSet(u, kind, c);
-      } finally {
-        await this.bgClose(page);
+        } finally {
+          jobs.delete(base);
+          if (!jobs.size && this.pendingReads.get(u) === jobs) this.pendingReads.delete(u);
+        }
       }
     }
     this.stats.observations++;
-    const head = `${u.replace(/^https?:\/\/(www\.)?/, '')}${cached ? ' (dalla cache)' : ''}\n`;
+    const samePage = c.fromOpen && !cached && this.opened?.url === u;
+    const final = c.source;
+    const head = (final ? 'Final: '+final+'\n' : '') + (c.notice && !cached ? c.notice+'\n' : '') + (samePage ? '' : `${u.replace(/^https?:\/\/(www\.)?/, '')}${cached ? (this.cfg.readEnglish?' (cached)':' (dalla cache)') : ''}\n`);
+    if (linkQuery) return head+(c.text ? findPage(c.text.split('\n').slice(offset-linkStart),linkLimit,offset) : offset ? 'End of matches' : 'No matching links or lines');
     if (kind === 'spec') return head + this.fieldsOut(c, query, u);
-    if (kind === 'cards') return head + cardsOut(c, { offset, max: max || 20, sort, filter, maxPrice });
-    if (kind === 'table') {
-      const lim = max || 40;
-      // filter: solo le righe pertinenti, l'intestazione resta (come sulla pagina aperta)
-      const alts = filterAlts(filter);
-      if (alts.length && c.rows.length) {
-        const hits = c.rows.slice(1).filter((l) => matchesFilter(l, alts));
-        if (!hits.length) return head + `nessuna riga della tabella (${c.rows.length}) contiene "${filter}"`;
-        const shown = hits.slice(offset, offset + lim);
-        const more = hits.length - offset - shown.length;
-        return head + `righe con "${filter}": ${shown.length} di ${hits.length} (tabella: ${c.rows.length})\n` + [c.rows[0], ...shown].join('\n') + (more > 0 ? `\n… altre ${more} (offset:${offset + shown.length})` : '');
-      }
-      const rows = c.rows.slice(offset, offset + lim);
-      const more = c.rows.length - offset - rows.length;
-      return head + `righe ${offset + 1}-${offset + rows.length} di ${c.rows.length}\n` + rows.join('\n') + (more > 0 ? `\n… altre ${more} (offset:${offset + rows.length})` : '');
+    if (kind === 'cards') {
+      // La cache conserva sempre gli URL per le eventuali letture successive.
+      const data = options.links !== false ? c : {
+        ...c, next:!!c.next, common: c.common?.filter(x => !x.startsWith('url:')),
+        items: c.items.map(it => it.linkLength ? {...it, row:it.row.slice(0,-it.linkLength)} : it),
+      };
+      return head + cardsOut(data, { en:this.cfg.readEnglish, offset, max, sort, filter, maxPrice });
     }
-    if (mode === 'find') {
-      // "a|b": basta una delle alternative; un'etichetta corta ("• Total") porta con se' il valore della riga dopo
-      const qs = fold(query).split('|').map((x) => x.trim()).filter(Boolean);
-      const n = max || 20;
-      const lines = c.text.split('\n').map((l) => l.trim());
-      const hits = [];
-      let lastPre = '';
-      for (let i = 0; i < lines.length && hits.length < n; i++) {
-        const l = lines[i];
-        if (!l || !qs.some((q) => fold(l).includes(q))) continue;
-        let next = '';
-        let nj = -1;
-        // in una tabella la riga dopo si unisce solo se non e' un'altra riga (valore andato a capo nella cella)
-        if (l.length <= 40) for (let j = i + 1; j < lines.length && j <= i + 3 && !next; j++) {
-          if (l.includes('\t') && (lines[j].includes('\t') || (lines[j] && !(lines[j].length <= 30 && /\d/.test(lines[j]))))) break;
-          next = lines[j];
-          nj = j;
+    if (window) return head + window.format(c);
+    // "a|b": basta una delle alternative; un'etichetta corta ("• Total") porta con se' il valore della riga dopo
+    const qs = fold(query).split('|').map((x) => x.trim()).filter(Boolean);
+    const n = max || 20;
+    const lines = c.text.split('\n').map((l) => l.trim());
+    const hits = [];
+    let lastPre = '';
+    let matched = 0;
+    for (let i = 0; i < lines.length && hits.length <= n; i++) {
+      const l = lines[i];
+      if (!l || !qs.some((q) => fold(l).includes(q))) continue;
+      let next = '';
+      let nj = -1;
+      // in una tabella la riga dopo si unisce solo se non e' un'altra riga (valore andato a capo nella cella)
+      if (l.length <= 40) for (let j = i + 1; j < lines.length && j <= i + 3 && !next; j++) {
+        if (l.includes('\t') && (lines[j].includes('\t') || (lines[j] && !(lines[j].length <= 30 && /\d/.test(lines[j]))))) break;
+        next = lines[j];
+        nj = j;
+      }
+      const rc = recordContext(lines, i, l, next);
+      next = numberBelow(lines, l, next, nj);
+      let line = rc || (next && next.length <= 160 ? l + ' | ' + next : l);
+      // voce puntata di un gruppo ("• Total" sotto "Population (2026)"): si antepone l'intestazione del gruppo
+      if (/^[•·\-–]\s/.test(l)) for (let j = i - 1; j >= 0 && j >= i - 8; j--) {
+        const h = lines[j];
+        if (h && !/^[•·\-–]\s/.test(h) && !/^[\d.,\s%()]+$/.test(h)) {
+          if (h.length <= 60 && !qs.some((q) => fold(h).includes(q))) line = h + ' › ' + line;
+          break;
         }
-        next = numberBelow(lines, l, next, nj);
-        let line = next && next.length <= 160 ? l + ' | ' + next : l;
-        // voce puntata di un gruppo ("• Total" sotto "Population (2026)"): si antepone l'intestazione del gruppo
-        if (/^[•·\-–]\s/.test(l)) for (let j = i - 1; j >= 0 && j >= i - 8; j--) {
-          const h = lines[j];
-          if (h && !/^[•·\-–]\s/.test(h) && !/^[\d.,\s%()]+$/.test(h)) {
-            if (h.length <= 60 && !qs.some((q) => fold(h).includes(q))) line = h + ' › ' + line;
-            break;
-          }
-        }
-        const pre = tableCtx(lines, i, fold(l));
-        line = line.replace(/[ \t]+/g, ' ');
-        if (pre && pre !== lastPre) line = pre + ' › ' + line;
-        if (pre) lastPre = pre;
-        hits.push(line.length > 260 ? line.slice(0, 259) + '…' : line);
       }
-      if (!hits.length) {
-        const w = wordLines(lines, query, n);
-        if (w.length) return head + `nessuna riga contiene "${query}"; righe con le singole parole (prima quelle con piu' parole):\n` + w.join('\n');
+      const pre = tableCtx(lines, i, fold(l));
+      line = line.replace(/[ \t]+/g, ' ');
+      if (pre && pre !== lastPre) line = pre + ' › ' + line;
+      if (pre) lastPre = pre;
+      if (line.length > 260) {
+        const part = excerpt(line, 258, qs, fold);
+        line = (line.startsWith(part) ? '' : '…') + part + (line.endsWith(part) ? '' : '…');
       }
-      return head + (hits.length ? hits.join('\n') : `nessuna riga contiene "${query}"`);
+      if (matched++ >= offset) hits.push(line);
     }
-    // filter sul testo letto da url: solo le righe pertinenti, come sulla pagina aperta (prima veniva ignorato)
-    const alts = mode === 'text' ? filterAlts(filter) : [];
-    if (alts.length) {
-      const hits = c.text.split(/\n+/).map((l) => l.replace(/[ \t]+/g, ' ').trim()).filter((l) => l && matchesFilter(l, alts));
-      if (!hits.length) return head + `nessuna riga del testo contiene "${filter}"`;
-      const cap = max || 3000;
-      const out = [];
-      let n = 0;
-      for (const l of hits) {
-        if (n + l.length > cap) break;
-        out.push(l);
-        n += l.length + 1;
-      }
-      return head + `righe con "${filter}": ${out.length} di ${hits.length}\n` + out.join('\n');
-    }
-    const lim = max || (c.text.length - offset <= 4500 ? 4500 : 3000);
-    const t = c.text.slice(offset, offset + lim);
-    const more = c.text.length - offset - t.length;
-    return head + t + (more > 0 ? `\n… altri ${more} caratteri (offset:${offset + t.length})` : '');
+    return head + (matched ? findPage(hits,n,offset) : wordLines(lines, query, n, this.cfg.readEnglish, offset));
   }
 
   // ---------- tool: screenshot ----------
@@ -2842,6 +4647,9 @@ export class Session {
     if (!this.cfg.allowScreenshot) throw new Error('screenshot disattivati nelle impostazioni');
     const page = await this.ensure();
     let clip;
+    if (this.cfg.mode === 'launch' && page.url() === 'about:blank' &&
+        await page.evaluate(() => !document.body?.children.length && !document.body?.innerText.trim()))
+      throw new Error('Empty tab. Use browse_open first. Reading a URL does not open it here.');
     if (labels) {
       await this.collect();
       await page.mainFrame().evaluate(P.labelsInPage).catch(() => 0);
@@ -2886,8 +4694,10 @@ export class Session {
 
   // ---------- tool: task ----------
   async task(a = {}) {
+    this.opened = null;
+    this.cardCache.delete(this.page);
     this.plan = null;
-    return runTask(this, a);
+    return this.guardWhile(() => runTask(this, a));
   }
 
   // ---------- consumo ----------
@@ -2899,12 +4709,20 @@ export class Session {
 
   statsText() {
     const s = this.stats;
-    const own = estTokens('x'.repeat(s.chars)) + s.shotTokens;
+    const own = Math.ceil(s.chars / 3.6) + s.shotTokens;
     const shotTok = Math.min(1600, Math.ceil((s.vw * s.vh) / 750));
     const classicCalls = s.actions + s.observations;
     const classicTok = classicCalls * shotTok;
     const pct = classicTok ? Math.round((1 - own / classicTok) * 100) : 0;
+    const counters='Reads: '+s.reads+' · URL cache hits: '+s.cacheHits+' · background loads: '+s.loads+' · URL reads from tab: '+s.tabReads;
+    if (this.cfg.readEnglish) return [
+      counters,
+      s.calls+' calls · '+s.actions+' actions · '+s.observations+' observations · '+s.shots+' screenshots',
+      'Estimated tool output: ~'+own+' tokens (3.6 chars/token plus estimated image tokens)',
+      'Tool time: '+(s.toolMs/1000).toFixed(1)+' s'
+    ].join('\n');
     return [
+      counters,
       `sessione: ${s.calls} chiamate, ${s.actions} azioni, ${s.observations} osservazioni, ${s.shots} screenshot`,
       `token prodotti dai tool: ~${own.toLocaleString('it-IT')} (stima ~3,6 caratteri/token${s.shotTokens ? ', screenshot inclusi' : ''})`,
       `stesso lavoro con 1 screenshot per azione/osservazione: ~${classicCalls} chiamate, ~${classicTok.toLocaleString('it-IT')} token (${shotTok} token/screenshot a ${s.vw}x${s.vh})`,
@@ -3077,6 +4895,17 @@ function optionMatch(s, want) {
   return { vals, loose, near };
 }
 
+// 0.5.30: record lists ("RK0 / East VS0 / RK1"): when the line after a match has the same shape as the line before it,
+// it is the header of the next record and the line before is the context (same rule in findTextInPage)
+function recordContext(lines, i, l, next) {
+  if (!next || l.includes('\t')) return null;
+  let prev = '';
+  for (let j = i - 1; j >= 0 && j >= i - 3 && !prev; j--) prev = (lines[j] || '').replace(/\s+/g, ' ').trim();
+  const shape = (x) => x.length + x[0] + x.replace(/[\p{L}\p{N}]/gu, '');
+  const runs = (x) => x[0] + x.slice(1).replace(/\p{N}+/gu, '0').replace(/\p{L}+/gu, 'a');
+  return prev && prev !== next && prev.length <= 40 && (shape(prev) === shape(next) || runs(prev) === runs(next)) ? prev + ' | ' + l : null;
+}
+
 // etichetta senza numeri seguita da una riga senza numeri ("Downloads" | "Full stats →"): si aggiunge la prima riga
 // con un numero poco sotto ("Total 10.1B"), come fa findTextInPage nella pagina aperta
 function numberBelow(lines, l, next, nj) {
@@ -3089,11 +4918,18 @@ function numberBelow(lines, l, next, nj) {
   return next;
 }
 
+// Advance by matches, never by document lines or the length of the excerpt.
+function findPage(hits, limit, offset) {
+  if (!hits.length) return 'End of matches';
+  return hits.slice(0,limit).join('\n') + (hits.length>limit ? '\nMore matches · offset:'+(offset+limit) : '');
+}
+
 // find con piu' parole senza la frase intera: righe con le singole parole, prima quelle con piu' parole (come findTextInPage)
-function wordLines(lines, query, max) {
+function wordLines(lines, query, max, en, offset=0) {
+  const miss=(en ? 'No line contains ' : 'nessuna riga contiene ')+JSON.stringify(query);
   const STOP = /^(di|da|del|della|dei|il|la|le|lo|gli|un|una|ed?|od?|of|the|an?|and|or|in|on|for|to|with|per|con|su|at|by)$/;
   const words = [...new Set(String(query).split('|').flatMap((q) => fold(q).split(/\s+/)).filter((w) => w.length >= 2 && !STOP.test(w)))];
-  if (words.length < 2) return [];
+  if (words.length < 2) return miss;
   const scored = [];
   lines.forEach((l, i) => {
     l = (l || '').replace(/\s+/g, ' ').trim();
@@ -3102,11 +4938,16 @@ function wordLines(lines, query, max) {
     const n = words.filter((w) => low.includes(w)).length;
     if (n) scored.push({ n, i, l });
   });
-  scored.sort((x, y) => y.n - x.n || x.i - y.i);
-  const best = scored.length ? scored[0].n : 0;
+  if (!scored.length) return miss;
+  // Prefer dense runs of matches over isolated mentions. Preserve document
+  // order among equally strong hits, including adjacent rows missed by spelling.
+  const indexes = new Set(scored.map(x=>x.i));
+  for (const x of scored) x.near=Number(indexes.has(x.i-1))+Number(indexes.has(x.i+1));
+  scored.sort((x,y)=>y.n-x.n || y.near-x.near || x.i-y.i);
   const out = [];
-  for (const x of scored.slice(0, Math.min(max || 20, 12))) {
-    if (best >= 2 && x.n < 2 && out.length >= 4) break;
+  if (offset>=scored.length) return 'End of matches';
+  const selected=scored.slice(offset,offset+Math.min(max || 20,20));
+  for (const x of selected) {
     // etichetta corta: il valore sta nella riga dopo (come nella ricerca della frase)
     let next = '';
     let nj = -1;
@@ -3114,18 +4955,26 @@ function wordLines(lines, query, max) {
       next = (lines[j] || '').replace(/\s+/g, ' ').trim();
       nj = j;
     }
+    const rc = recordContext(lines, x.i, x.l, next);
     next = numberBelow(lines, x.l, next, nj);
-    const line = next && next.length <= 160 ? x.l + ' | ' + next : x.l;
+    const line = rc || (next && next.length <= 160 ? x.l + ' | ' + next : x.l);
     out.push(line.length > 200 ? line.slice(0, 199) + '…' : line);
   }
-  return out;
+  const omitted=scored.length-offset-out.length;
+  const title=en ? 'word matches' : 'righe con le singole parole';
+  return miss+' · '+title+' '+out.length+'/'+scored.length+
+    (omitted?' ('+omitted+' omitted) · offset:'+(offset+out.length):'')+'\n'+out.join('\n');
 }
 
-function submitGuard(on) {
+function submitGuard(control) {
   const w = window;
-  if (on) {
-    if (w.__cbGuard) return 0;
+  if (control) {
+    if (w.__cbGuard || !control.isConnected) return false;
     const g = { hits: 0, orig: HTMLFormElement.prototype.submit, rs: HTMLFormElement.prototype.requestSubmit };
+    // Native submit events stay inside a shadow tree. Keep the actual root
+    // for cleanup even when a widget re-renders or detaches the control.
+    const root = control.getRootNode();
+    g.targets = root === document ? [w] : [w, root];
     const stop = (e) => {
       e.preventDefault();
       e.stopImmediatePropagation();
@@ -3142,25 +4991,71 @@ function submitGuard(on) {
     HTMLFormElement.prototype.requestSubmit = function () {
       g.hits++;
     };
-    w.addEventListener('submit', g.submit, true);
-    w.addEventListener('click', g.click, true);
+    for (const target of g.targets) {
+      target.addEventListener('submit', g.submit, true);
+      target.addEventListener('click', g.click, true);
+    }
     w.__cbGuard = g;
-    return 0;
+    return true;
   }
   const g = w.__cbGuard;
   if (!g) return 0;
-  w.removeEventListener('submit', g.submit, true);
-  w.removeEventListener('click', g.click, true);
+  for (const target of g.targets) {
+    target.removeEventListener('submit', g.submit, true);
+    target.removeEventListener('click', g.click, true);
+  }
   HTMLFormElement.prototype.submit = g.orig;
   HTMLFormElement.prototype.requestSubmit = g.rs;
   delete w.__cbGuard;
   return g.hits;
 }
 
-function enterSubmits(a) {
-  if (!a || !a.form) return false;
+// Serialized by Playwright. A search-like placeholder is not evidence that
+// pressing Enter on this field can safely submit the whole form.
+function searchField(a) {
+  if (!a?.isConnected || !a.matches('input:not([type]),input[type=text],input[type=search]')) return false;
   const f = a.form;
-  if (f.getAttribute('role') === 'search' || f.querySelector('input[type=search]')) return false;
-  if (a.tagName === 'TEXTAREA') return false;
-  return !/search|cerca|ricerca|query|^q$/i.test([a.name, a.id, a.getAttribute('aria-label'), a.placeholder].join(' '));
+  const explicit = a.type === 'search' || a.getAttribute('role') === 'searchbox' ||
+    /^(q|query|search|keyword|keywords|s|k|libera)$/i.test(a.name) || f?.getAttribute('role') === 'search';
+  if (!f) return explicit || (!a.list && /search|cerca|ricerca|recherch|buscar|such/i.test(a.placeholder));
+  // form.elements includes controls associated by form= outside the tree,
+  // except image submitters. An ambiguous form keeps the guard.
+  const searchLabel = /^(search|find|go|cerca|ricerca|chercher|rechercher|suchen|buscar|pesquisar|検索)(?: now)?$/i;
+  let named = false;
+  for (const field of f.elements) {
+    if (field === a || field.matches('fieldset,output,button[type=button],button[type=reset],input[type=button],input[type=reset]')) continue;
+    if (field.type === 'submit') {
+      const label = (field.getAttribute('aria-label') || field.innerText || field.value || field.title || '').trim();
+      if (!searchLabel.test(label)) return false;
+      named = true;
+    } else if (field.type !== 'hidden' && !field.matches('select')) return false;
+  }
+  for (const image of a.getRootNode().querySelectorAll('input[type=image]')) if (image.form === f) return false;
+  return explicit || named;
+}
+
+function needsSubmitGuard(a) {
+  return !!a.form && a.tagName !== 'TEXTAREA';
+}
+
+async function focusedControl(page) {
+  let frame = page.mainFrame();
+  while (frame) {
+    const handle = await frame.evaluateHandle(() => {
+      let a = document.activeElement;
+      while (a?.shadowRoot?.activeElement) a = a.shadowRoot.activeElement;
+      return a;
+    });
+    try {
+      const element = handle.asElement();
+      if (!element) throw new Error('No focused element');
+      if (!(await element.evaluate(a => a.matches('iframe,frame')))) return element;
+      frame = await element.contentFrame();
+    } catch (e) {
+      await handle.dispose().catch(() => {});
+      throw e;
+    }
+    await handle.dispose();
+  }
+  throw new Error('No focused frame');
 }

@@ -10,11 +10,12 @@ const out = path.join(root, 'dist');
 const build = path.join(out, 'build');
 const mcpb = path.join(root, 'node_modules/@anthropic-ai/mcpb/dist/cli/cli.js');
 
-const manifest = JSON.parse(fs.readFileSync(path.join(ext, 'manifest.json'), 'utf8'));
 const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-const serverPkg = JSON.parse(fs.readFileSync(path.join(ext, 'server/package.json'), 'utf8'));
-if (manifest.version !== pkg.version || serverPkg.version !== pkg.version) {
-  console.error(`Versioni diverse: package.json ${pkg.version}, manifest ${manifest.version}, server ${serverPkg.version}`);
+// 0.5.34: package.json, both lockfiles, server package, manifest, server.json and the server's own version must agree
+const { checkVersions } = await import('./check-versions.mjs');
+const versions = checkVersions(root);
+if (versions.wrong.length) {
+  console.error('Versioni diverse da package.json ' + versions.want + ':\n' + versions.wrong.map((x) => '  ' + x.where + ': ' + x.v).join('\n'));
   process.exit(1);
 }
 

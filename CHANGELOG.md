@@ -1,5 +1,201 @@
 # Changelog
 
+## 0.6.0
+
+Fewer waits for nothing, fewer empty texts without an explanation, fewer wasted calls. Tools and parameters are unchanged; some calls that used to fail for their form now work. What Colibri clicks is unchanged: only a button named to the letter.
+
+Speed
+
+- Paging with `click` (`"Next ›"`, `"1|2|3"`): from the third click on, a page that has drawn its first two changes at one stroke is copied as soon as it changes, and the code runs while the page is watched. The state counts only if nothing has moved 150 ms after the change, as before; fewer rows or more empty texts than on the page before, or a request for data under way, bring back the full wait and a new read. A page number (`click:"9"`) is clicked once.
+- A large picture that waits for its lazy load is no longer taken for a loading indicator: it held back the whole read for up to 6 seconds.
+- A text inside a closed `<details>` is waited for 1.2 seconds instead of 3, then it is empty and named.
+- `click` or `scroll` again on the open tab with other code: the pages already collected are read again without clicking, if the tab is as the collection left it and its document may be reused (never `no-store`).
+
+Reading
+
+- Texts shown late inside open shadow roots and same-origin frames are waited for like the others, in batches too, and a click that changes only the inside of a component is seen.
+- A `text(css)` that matches nothing at all in a static copy whose scripts have not run is looked for in the rendered page (one more GET for each such page, only reading; the page is read 1.2 seconds after it has settled, so a field drawn late or corrected right after counts with its last value; the whole check ends 50 seconds after the start of the call). Before, a field drawn by a script came back empty without a word when the page had other content. What could not be checked is named: which field, on which pages of the batch.
+- When the address of the open tab is read again because its document may not be reused (`no-store`, `private`, `fresh:true`), the same read is made on the tab too, only to compare: if the page does not give yet what the tab gives, it gets the time that the tab took, up to 3 seconds. Before, a price drawn by a timer after the load was visible in the tab and missing, without a word, from the answer. Nothing read from the tab enters the answer, the page sends nothing while it waits, and what is still missing or different is said.
+- A `text(css)` that matches nothing in a page just rendered, or in a tab just opened, is waited for 1.2 seconds, as in the pages of a batch.
+- Items with the same values on a page, or on two pages of a pager, are all kept; a row that stays on every page, or in a list that grows, is counted once. Before, they were merged without saying so. Two equal rows are one item only when they come from elements one inside the other (a selector that takes the wrapper and the card); equal values alone never prove it, and when it cannot be told the answer says so.
+- With `click:"A|B|C"`, a text that no label shows is named, whichever label hides it.
+
+Calls
+
+- When `click` finds no button with that exact name, none is clicked: the answer lists the ones on the page. `next` never clicks a button, on the open tab either: it follows links to other pages, and lists the buttons when there is none.
+- A button named in `click` that sends data to the site is clicked again only while the code returns new rows or a list of the page gets at least two new items: that is what a pager does. A cart, a vote or a step of a procedure changes one at most, and is clicked once; the answer says so and how to go on (`pages`). GraphQL queries count as reading, mutations as sending.
+- `url` with `click` or `scroll` keeps what was typed or chosen in the tab when the tab is already at that address; when the address is opened again, the answer says that the filters are gone.
+- `text(element, css)`, `attr(css, element, name)`, `$(element, css)`: the root may come first or in the middle.
+- `urls` without `js`: the ordinary read of each page, one section per address.
+- Parameters that have nothing to do with `js` are ignored and named in the header instead of failing the call.
+- The outline and the notes list the buttons of the page without recommending one. Step errors of `browse_do` are in English when the messages are.
+- When a check of a hidden text would need a request that sends (POST), the note says how to get the text: open the page, then read the tab.
+
+## 0.5.34
+
+Cache and identity, domains and redirects. Tools, parameters and descriptions are unchanged, except the first sentence of the laboratory description (the copy is read-only for the code; `click` and `scroll` act on the tab) and the annotations of `browse_read`.
+
+- One cache policy for every reuse point (URL reads and their companion views, the laboratory's static and rendered copies, the states collected with `click`/`scroll`, the open tab, reads in flight, the recycled background tab). A copy is reused only when it comes from a public, anonymous answer: no `Cache-Control: no-store`, `private`, `no-cache` or `max-age=0` (also `Pragma: no-cache`) and no `Vary: *`, `Cookie` or `Authorization`, on the main document, on every frame and on every xhr / fetch answer of the page (analytics and error-reporting requests excepted); no request of the page sent a cookie or an authorization header and no answer set a cookie. `max-age`, `Age` and `Expires` shorten the 10-minute limit. `s-maxage` is ignored (it is for shared caches).
+- A copy is never served after the identity changes: a cookie set or removed on any site the page touched (the requested address, its redirect hops, frames, xhr / fetch), an authorization header, a browser restart or reconnection, or a later answer for the same address (or its redirect chain) that may not be reused. A late answer is not stored if any of these happened while it was loading. A reader that joined someone else's load of a page that may not be reused loads its own copy.
+- `fresh:true` drops every copy of the address in every reuse point and loads the document past the browser's HTTP cache (`Cache-Control: no-cache` on that request only). Reads and the navigations Colibri starts to an address (`browse_open`, `goto` steps, `browse_task` with `url`) that carry an identity (cookies to send, a site whose identity changed in the session) also skip the HTTP cache for the document; links clicked in the page keep Chrome's usual cache behaviour.
+- A read with `url` of the address open in the tab (every mode, the laboratory and record reads included) uses the tab only when its document may be reused under the same rules for that address and `fresh` is not set, also after the caller's actions on it (a document loaded from another address, as before a `pushState`, is not a copy of the new one; after `fresh:true` the tab is no longer a copy of the address). Otherwise it loads the document from its address in the background and leaves the tab as it is; after actions on the tab the answer starts with a note saying the tab's filters and actions are not included and that a read without `url` reads the tab (as before, reads without `url` see the tab with its filters and progress). `describe`, `progress` and `style` with the tab's url still describe the tab, since their controls and refs belong to it; `describe` with `fresh:true` treats the address like another page and loads it again, while `progress` and `style` ignore `fresh`. The note also comes with records read from the address (a `note` field in the JSON) and with laboratory reads (a line after the header). The private / no-store mark belongs to the document and no longer stays on the tab after it moves to another page.
+- `CB_ALLOWED_DOMAINS` is checked on every document request of the tabs Colibri drives, redirect hops and frames included, before the request is sent: a redirect to another domain is not followed and the answer says so; a page that then moves to an excluded host by script is reported as blocked, never read as Chrome's error page. PDF reads by URL follow redirects one hop at a time under the same check. In the user's own Chrome (attach, cdp) the check is active while Colibri drives the tab, also on the tabs a call switches to or that open during it. A route on the whole browser context checks every navigation request before it is sent, also the first request of a tab opened by the page (popup, `target=_blank`). No check can be on that new tab yet and its redirects would not be seen, so that first request is not sent: Colibri closes the empty tab and opens the same address (GET, same referrer) in a tab of its own whose check is active before its first request, adopted like the popup (that tab has no `window.opener`); a form sent to a new tab (not a GET) is not sent and the answer says so. In the user's own Chrome this applies to the tabs opened by a tab Colibri drives; the first request of a popup of one of the person's own tabs is not stopped and not checked (as between calls), and like any tab that opens during a call that tab may then be reported and treated as Colibri's (as in 0.5.33); Playwright turns the browser's HTTP cache off while a route is active, so with `CB_ALLOWED_DOMAINS` pages reload their subresources (always in Colibri's own browser, during calls in the user's Chrome). A tab opened by the page that ends outside the allowed domains is never made the active tab nor read; it is reported, and closed when Colibri opened it (also when it leaves after being made active: the tab it came from becomes active again, instead of going back and letting the page repeat the jump). `browse_view` of a tab outside the allowed domains (one the user already had open in their Chrome) says so on its first line; actions on it stay blocked. Subresources (images, scripts, styles, xhr) are not filtered. In the user's own Chrome a step whose navigation was stopped by the allowed domains leaves the tab on the browser's error page instead of going back, so the page before cannot repeat the navigation by script once the call is over; the check is not active between calls there. During a call in the user's own Chrome the route applies to every tab of that browser: their requests pass through Colibri and the HTTP cache is off until the call ends, and a new tab the person opens during a call toward an excluded host is blocked (a popup opened by one of the person's own pages is not, see above). Colibri treats tabs that open during one of its calls or up to 1.5 s after it as its own (slow popups); as in 0.5.33 it may close them later (tidying, exit), so a tab the person opens in that moment can be closed. `follow` and `urls` reads do not retry a page refused by the site (403/429), outside the allowed domains or stopped on a redirect with another kind of copy. A static copy that moves to an excluded host by meta refresh is reported, never read as the browser's error page.
+- The laboratory's static copy follows redirects inside the allowed domains (relative ones too), at most 10 hops, and stops on loops without trying the rendered page; reads in the browser report a loop or more than 20 redirects in plain words. Groups of linked pages and record batches still never follow a redirect (no request to its target), as before; a redirect or meta refresh toward a host outside the allowed domains is reported as such, and the target is shown without its query. A `fresh` read never shares a load that started before it.
+- Colibri's background tabs (URL reads, groups of linked pages, record batches, searches, the laboratory) carry the allowed-domains hook from their first request until they close, in every mode: in the user's own Chrome the end of another call no longer releases a read that is still loading, so a redirect of that read toward an excluded host is not followed. A tab Colibri reopens after a crash is checked the same way while it reloads, also when another call ends meanwhile, and a navigation that continues on it goes only through the check; if the check cannot be installed the tab is not reloaded and the answer says it was reopened empty. A read that ends on an excluded host anyway is never returned. The tab a step works on, and the tab the user is looking at (`tab:"active"`), wait for the check before the step and become the working tab only once it is in place; a check that cannot be installed stops the step. Redirect-loop and PDF redirect messages show the address without its query.
+- After a call that timed out, the message says "restored on the same page" only when the address was reloaded in the reopened tab; otherwise it says the tab was reopened empty. The call-timeout message has an English text.
+- HTTP 429 and 403: no second request, the message gives the status, names the site as the source and reports `Retry-After`, in every mode (an "access denied" 403 page is no longer reported as a blocked browser). A 429 is reported at once, without waiting for the page to reload itself. A `goto` step can leave a blocked page.
+- `filter` in `browse_open` and `browse_view` says how many items match out of how many, and how many page text lines contain the words; cut lists say how to continue in the reader's language.
+- Empty laboratory results say what was actually tried (static copy, rendered page, rendering failure).
+- `click:"Label"` on a label that is not on the page says so and lists the short labels of the visible buttons and links, instead of reporting the end of the list.
+- Static copies keep the page's visibility rules. When at least half of a static copy's text is hidden by `visibility` rules (typically a loader that hides the page until its scripts remove a class; any text hidden by `visibility` counts, whatever hides it), the laboratory reads the rendered page instead, so it sees what the page shows once loaded (and, in a `urls` batch, renders the next pages of that site directly). This holds for short pages too (a product card of a few words); such a page costs one static load of the document plus a rendered load with its subresources (images, scripts, styles), while a page with nothing hidden still costs one static load. A static copy has no external style sheets: an element hidden only by the site's CSS files can still appear in it, as before.
+- In the laboratory, `text(css)` reads what the page shows. It takes the first visible match. When a selector matches only hidden text in a static copy whose scripts or style sheets have not run, that page is rendered once (one more GET of the document; in a batch the first such page alone, then at most three at a time; never an action, and a form the page submits by itself is not sent) and the code runs again there: a value that starts hidden and is shown on load is read, also inside objects, lists, sums and branches, for one page, a `urls` batch, `next` paging and `follow`. The answer of a page always comes from one run: the rendered one when it shows at least one of those texts (a selector that had text only in the static copy, or a list that got shorter, is then named in a `[not in the rendered page: …]` or `[fewer items in the rendered page: …]` line), otherwise the static one, whose other fields stay as read. The other pages of a batch are not rendered for it, and a missing or empty optional field costs nothing. A rendered page gets up to 3 seconds, from its copy, to show a text that is still hidden once it has settled; the open tab gets the same from its last change, also after `click` and `scroll`. The waits of one call in which nothing appears never add up to more than 15 seconds, and pages of a batch that wait for their turn use that time. While it waits a page only reads: forms, POST requests, beacons and WebSocket messages are not sent, no window is opened, and it does not move to another address. For a page rendered normally this starts when it has been copied, so it loads as before and nothing is asked twice; a page opened only to check a static copy reads from its opening to its end. If such a page asks for its data with a request that sends, it cannot be checked: the answer keeps what had been read, and a `[not verified: …]` line names the text that stays unknown; a page that changes address by itself is answered with the copy of the address that was asked for. With `click` and `scroll`, a text still hidden is waited for after every move, also when another one appeared at once or the same text was read under another label; the time is learned from the first two waits, and what was not given all of it is named. A row read before its texts were shown gives way only to that same row read in full. With `click`, labels that changed nothing are counted and named, and clicking the same name again ends when the page is back as it was before the click. Text that is hidden even then (`display:none`, the `hidden` attribute, a closed `<details>`) is `""`, and a `[hidden: …]` line after the data names the selectors, without the text, and how to read it on purpose; `text(css)` used to return text hidden by `display:none`. Text hidden only by `visibility` (a cover, an entrance animation) is still read, with a `[not shown yet: …]` line. If the page cannot be rendered (an HTTP error, a refusal, a redirect outside the allowed domains, a time limit) still says it is loading, or no longer has the element, a `[not verified: …]` line says why; after a refusal or a redirect outside the allowed domains no other page is checked. With `click` on tabs or panels, a state where the code fails only because its text is still hidden does not stop the clicks; an error with any other cause is reported, as before, and no state is left out unless the others already gave all of it. An element with the `hidden` attribute that the page's CSS shows counts as visible. `attr()`, `table()`, `text(element)` and scripts with data (`text("script#data")`) read the element they get, hidden or not, as before; the options of a menu (`text("#size option:checked")`) are read when the menu is in a part of the page that is displayed, even if a widget hides the menu itself.
+- `CB_MODE=attach` with `CB_USER_DATA_DIR` set connects only to the Chrome open on that profile: when none is found it reports it and no longer falls back to another Chrome listening on `CB_CDP_URL`.
+- With `CB_ALLOWED_DOMAINS`, Colibri's own browser does not run service workers, and the tabs carrying the domain hook bypass them, so a worker cannot answer a navigation with content fetched from an excluded host. In the user's own Chrome, after a reconnection the previous connection stays open until the process ends, so the domain hooks of its tabs (background reads, the reopened tab) stay active; a connection made again during a call gets the call's route before it is used. A tab's domain hook counts as active only once the service-worker bypass is on.
+- `attr` and `text` called with their arguments in the wrong order give a message with the signature.
+- With `click`/`scroll` on (Colibri's own browser, with the laboratory), `browse_read` is declared neither read-only nor free of destructive effects; where they are off (attach, cdp by default) `browse_read` stays read-only.
+- Version fields aligned in `package.json`, both lockfiles, `extension/manifest.json` and `server.json`. The direct dependencies are pinned to the tested versions (`@modelcontextprotocol/sdk` 1.32.2, `playwright-core` 1.64.1, `zod` 3.25.76), so a standard install gets the same versions as the bundle.
+
+## 0.5.33
+
+- `click` in `browse_read` is for paging, tabs and "more" buttons only: labels and element names that name an action (buy, delete, send, log out, like, follow… in six languages) are refused before the page is opened. In the user's own Chrome (attach, cdp) `click` and `scroll` of `browse_read` are off unless `CB_READ_CLICK=1`.
+- A page rendered less than 10 minutes before is reused by the laboratory without a second load; `fresh:true` renders it again. In a `urls` batch, once a page of a site needed its rendered copy, the next pages of that site are rendered directly.
+- Open shadow roots are read as part of the page; words marked inside running and preformatted text keep their spacing.
+- Steps on a tab with no page say that no page is open. An empty 4xx/5xx body reports the HTTP status.
+
+## 0.5.32
+
+- Laboratory: `click:"Label"` (pager buttons, tabs, "more" buttons; a label on many elements is clicked once each) and `scroll:true` act on the open tab and rerun the code after each step; `url` + `click`/`scroll` opens the page in the tab first. `follow` runs the code on the pages linked from one page. `next` without `url` works on the open tab.
+- Static copies include open shadow roots and same-origin frames; hidden decoys that repeat a visible sibling lose their class. Pages that still say "Loading…" are read when the text is gone, and a growing loading counter extends the wait.
+- Helpers accept `:contains("x")` / `:has-text("x")`; `text()` of a missing element is `''`. Waits inside the code are skipped (the copy does not change).
+- Tolerances for frequent slips of small models: `mode:"js"`, `max` below 200, `view:"view:none"`, `{"step":"scroll:all"}`, no steps.
+
+## 0.5.29
+
+- Structured reading in `browse_read`: `selector` for the rows and `fields` mapping names to relative CSS selectors (public attributes such as `a@href`); JSON with `found` and the rows. Static collections of up to 5 same-origin HTML pages with `urls` or `url` + `next` + `pages`. `CB_RECORDS=0` turns it off.
+- Text and card reads suggest a `JSON rows {...}` line with selectors seen on repeated siblings, never with page values. Pages showing "Loading…" are waited for.
+
+## 0.5.31
+
+- DOM laboratory (`CB_LAB`, on by default): `browse_read` with `js` runs read-only JavaScript on a copy of the page and returns JSON. The copy has no network, no page scripts and no effect on the live tab; hidden elements are marked, form values are copied and password values never. Helpers: `$`, `$$`, `text`, `attr` (with CSS, the first visible match), `visible`, `table`. Large results are clipped by whole items, with a note on how to continue.
+- `url` reads one GET of the HTML (no subresources, cached 10 minutes, `Cache-Control: private` read once without caching). A static copy that shows a loading text, or has scripts but no repeated content, is read from the rendered page instead; a code that finds nothing on a static copy with scripts is retried on the rendered page.
+- `urls` (up to 30, relative to the tab) or `url` + `next` + `pages` (up to 30) run the code on each page, three at a time, and join arrays; pagination stops on loops, other sites, blocks and verification pages.
+- `mode:"outline"`: repeated elements with their CSS and sample text, tables with headers, headings, pagination, JSON data blocks and controls, to write the code. Empty results and code errors come with the outline.
+- The ordinary read suggests a ready `js` call instead of the JSON rows example; `describe` with another page's `url` gives its outline.
+- Sections include the records nested under their heading. `browse_do` skips `click:"body"` with a note instead of stopping the following steps. A tab on a browser error page is reported as such.
+- `CB_LAB=0` keeps the 0.5.30 interface (JSON rows with `fields`).
+
+## 0.5.30
+
+- Speak English to the model by default. `CB_READ_LANG=it` keeps the Italian messages; errors start with `Error:`.
+- JSON rows (`fields`): accept `mode:"fields"` next to the map, name the options to remove instead of a generic error, read one row per page when `selector` is omitted, and filter rows with `filter:"field=value|word -excluded"`.
+- Static pages: up to 10 `urls` or `pages`. `next` also accepts the link text or `:has-text("…")`, and a link repeated above and below the list is not ambiguous. Report a `next` that matches nothing on the first page, and return an error when no page could be read.
+- `urls` without `fields` explains the JSON rows path instead of asking for an experimental flag.
+- With `view:"none"`, report the navigation caused by a click. Mark the page preview after a click when it is cut, with the number of missing characters.
+- A click with no page open says that `browse_read` with `url` does not open a tab.
+- Tables: a caption works as `section`, a missing heading lists the headings, and table rows no longer get the JSON rows hint.
+- `find` on record lists keeps the identifier and the value of the same record instead of joining the next record's identifier.
+- Historical tests run with the Italian messages (`TEST_LANG` changes it); the new checks are in `test/v0530.mjs`.
+
+## 0.5.28
+
+- Reuse the active document for matching URL reads after a same-origin GET search and for plain find and product cards. Keep URL formatting, pagination, sorting and links.
+- Check document identity, revision and input changes during extraction. Keep the new reads out of the shared URL cache. Report reuse in browse_stats.
+- Add local HTTP regressions for fresh reads, forms, private pages, fragments, DOM changes and card references.
+
+## 0.5.27
+
+- Check the owning form before sending Enter to a field or the current focus, including in frames and open shadow roots. Keep the existing submission guard for ambiguous forms even when the placeholder suggests a search. Check the site search shortcut before filling and before pressing Enter.
+- Show author-provided datalist values and labels separately from the input value. Keep the initial preview compact and allow continuation with `describe`, `offset` and `max`. Refresh the suggestions when the page changes and expose values through targeted text reads.
+- Cover native submissions, confirmed actions, search forms, external form controls, disabled options and dynamic lists in the local browser tests.
+
+## 0.5.26
+
+- Page through exact matches, ranked word matches and local links in `find`. Follow the returned offset on the same document. Apply offsets across frames and inside batched steps.
+- Distinguish standalone partial waits from implicit waits after an observed action. Check word boundaries for Latin words and ignore stale navigation links. Explicit text and role waits retain their scope.
+- Separate visible badges from a unique card heading in cards and link views. Preserve the underlying target for actions.
+- Recognize an isolated product heading, price and availability. Keep the product details together in unscoped text and reuse eligible small, stable background documents after field extraction.
+- Preserve cells and group labels when reading a selected table as text. Reduce repeated waits on populated detail pages and expose read, URL cache and load counters in `browse_stats`.
+- Add browser regressions for pagination, menus, hidden tables, ambiguous labels, field reuse and late updates in `test/v0526.mjs`.
+
+## 0.5.25
+
+- Carry a short-lived, single-use control snapshot across calls. Preserve exact wait targets, show visible state on timeout and collect late colour blocks during idle or a subsequent view.
+- Read named anchor definitions, scope tables to one heading, offer observed selectors for repeated blocks and function signatures, and surface local destinations on explicit link searches. Apply site filtering before the result limit.
+- Isolate document helpers, observations, rendered cache and optional browser resource policy. Keep live fields and private document responses out of URL reuse. Preserve filters after history changes.
+- Replace light-mode routing with a static suffix list in private Chrome tabs. Add experimental sequential, static HTML group reads behind `CB_READ_BATCH=1`. Both options default to off.
+- Add browser coverage in `test/v0525.mjs`.
+
+## 0.5.24
+
+- Add `wait:"change"` after actions and report small new solid color blocks. Offer matching IDs on style misses. Cap oversized progress waits at 15 seconds.
+- Return the data count and boundary rows with `summary:true`. Reuse eligible table inventories and small numbered tables after cross-table lookups. Count structured rows toward the cache limit.
+- Preserve incoming MCP request order through validation. Stop dependent scripts and guided tasks on interrupted plans independently of the output language.
+- Extend optional English output for views, actions and reading. Add Chrome regression coverage in `test/v0524.mjs`.
+
+## 0.5.23
+
+- Observe progress bars on the active tab, preserve their labels and distinguish a maximum value from a final status message.
+- Add exact text and enabled role waits, visible table lookups by exact column value, computed colors and disabled placeholders.
+- Add opt-in light background reads in launch mode. Full background loads remain the default. Regression checks live in `test/v0523.mjs`.
+
+## 0.5.22
+
+- Show recognizable same-origin next-page links separately from offsets in card lists. Suppress the path with `links:false`. No automatic navigation.
+
+- In launch mode, serialize matching URL reads with active-tab operations and reuse the live page after same-URL interactions or site search. After these actions `fresh:true` reads the current DOM again. Use `browse_open` to reload. Keep query strings, fragments and attached browsers separate.
+- Return a text error for an empty about:blank screenshot in launch mode. Cover concurrent actions, refresh, reopens and screenshots in `test/v0522.mjs`.
+
+## 0.5.21
+
+- Background URL reads reuse complete main text, full-page search text, outlines and small numbered tables under the existing cache limits. Keep explicit refresh, tab state and pending data separate.
+- Text mode now treats `query` as a hint for an exact, unique heading. Explicit section, selector, ref and filter take precedence. Ambiguous hints preserve main text.
+- Recognize sparse product lists with separate names and amounts. Suggest `scroll:"all"` on likely infinite lists, show a short final item when available and stop automatic scrolling on detected challenges or HTTP 403/429 for documents and data requests.
+- Ignore invisible loaders and stop waiting on a lingering local blob script once the initial document is complete and quiet. Added `test/v0521.mjs`.
+
+## 0.5.20
+
+- Read a section by heading, ID or index. Use `section:"@0"` for an outline. ID selectors that resolve to headings or their anchors now expand to the section.
+- Add one-based `column` filtering in table mode, label inactive tab panels, keep visible table indices first, and distinguish group labels from data rows. Plain text marks table cell boundaries and flags strings such as None in key/value lines.
+- Wait for sparse scripted results with a bounded delay. Share concurrent URL loads across text, find, table, cards and fields. In headless launch mode, allow one cleared same-origin background tab for eligible reads. Disable with `CB_REUSE_TAB=0`.
+- Report omitted word matches in find. Support `CB_READ_LANG=en` for common reading messages. Accept milliseconds as digit strings in wait steps. Added regression checks in `test/v0520.mjs`.
+
+## 0.5.19
+
+- **Table pagination change.** `max`, `offset` and row totals count data rows. Recognized column headers repeat above every page. Cells keep long values, and filters include the first row of headerless tables.
+- On pages with several tables, the default selection considers the filter and deprioritizes navigation panels. Use `selector:"@0"` for an index and `selector:"@2"` for the second visible table. CSS selectors remain available.
+- Product titles can recover matching text from title, aria-label or alt attributes. Cards show star ratings and ignore empty links and links to the current document. Selectors can read labels from images and ratings without visible text.
+- Up to 40 remaining cards appear by default. Larger lists return 20 with an explicit continuation notice. Explicit limits take priority. Background reads accept `links:false` to omit URLs.
+- Reading an empty tab after a background request explains how to pass the URL again. Added 41 regression checks in `test/v0519.mjs`.
+
+## 0.5.18
+
+- Concurrent URL reads in launch mode can share one navigation across different text selectors, tables and searches. Each reader handles its own result and errors. A refresh starts a separate load.
+- Long matching lines now keep the search term in the returned snippet when it fits. This also applies to filtered text in the URL cache. Long filters get a shorter result header.
+- A select description omits duplicate text, summarizes exact sequences of numbers and times, and reports how many options were returned when the list is capped.
+- Shorter initial wait for populated static documents. Compact headers omit the initial scroll position at the top. Added 31 checks in `test/v0518.mjs`.
+
+## 0.5.17
+
+- Shortened tool definitions and pagination hints. Homogeneous product lists can use one header with both references per row. Menu labels no longer repeat the list of options.
+- In launch mode, repeated card reads can reuse up to 500 items for two seconds while the document remains unchanged. Sorting, filtering and pagination apply to the original rows. Use `fresh:true` to skip reuse.
+- Preserve currency when displaying totals and shipping. Reject ambiguous comparisons across currencies. A blocked submission in `browse_task` no longer returns results from a previous search.
+- Shortened the initial wait for populated, idle documents and removed a redundant task snapshot. Added 32 regression checks in `test/v0517.mjs`.
+
+## 0.5.16
+
+- Concurrent reads of the same URL can share a page load. Each request applies its own filter and offset. A late response cannot overwrite a newer `fresh:true` read.
+- In launch mode, text and table reads can reuse a matching page for up to 30 seconds after opening it. Navigation, edits, DOM changes and explicit refreshes disable this shortcut. Dates that need expansion are processed in the background.
+- Background reads can cache complete text up to 524,288 characters by default. Larger documents still support filtering and pagination. The cache limits the combined length of stored text, rows and card descriptions.
+- Shorter tool instructions, compact headers and fewer duplicate image links in product cards. Added request-count and cache regression tests in `test/v0516.mjs`.
+
+## 0.5.15
+
+- Background reads keep hash routes and CSS selectors separate. Text and table filters run before pagination, including matches beyond the first cached window. Multi-element previews keep the last rows when space allows.
+- Card sorting and filtering include results beyond item 300. `browse_task` accepts `selector`, `filter`, `sort`, `maxPrice` and `max`. The diff groups controls from omitted cards and keeps alerts and unrelated changes.
+- A single `scroll:"all"` step can use the full 90-second call budget. Scrolling proceeds as soon as the page has grown and settled. A partial list is identified explicitly, with remaining steps saved for resumption.
+- Dependent menus can recover when a page replaces a disabled field. Autocomplete prefers the list associated with the field. Added support for `{"name":"scroll:bottom"}` and `{"type":"fill","name":"e16","text":"Fiat"}`.
+- The train benchmark compares version numbers numerically, checks time and price on the same row, and tests the cheapest-result flow. See `test/v0515.mjs` for regression coverage.
+
 ## 0.5.14
 
 **Fixes from tests with a real model.** Claude Sonnet 5.5 and Claude Haiku 5.5 ran through Claude Code headless on real sites, 3 runs per task, across ten task sets. The blind sets were frozen before testing the version they measure.

@@ -5,6 +5,7 @@
 // e il passo riscritto porta una nota (campo fixed) che la risposta riporta con la forma giusta.
 
 export const ACTIONS = ['click', 'fill', 'type', 'select', 'check', 'press', 'pick', 'hover', 'scroll', 'wait', 'waitFor', 'goto', 'back', 'tab', 'upload', 'dialog', 'find', 'read'];
+export const isScrollAll = (s) => typeof s === 'string' && /^(all|end|load ?all|infinite|everything|until end|fino in fondo|tutto)$/i.test(s.trim());
 const ALIAS = {
   navigate: 'goto', open: 'goto', visit: 'goto', go: 'goto', goto_url: 'goto',
   input: 'fill', set: 'fill', enter: 'fill', fill_in: 'fill', settext: 'fill',
@@ -66,15 +67,15 @@ function fromVerb(o) {
   switch (act) {
     case 'wait': {
       const w = first(o.ms, o.value, o.target, o.time, o.duration, 'idle');
-      out.wait = typeof w === 'number' ? w : /^\d+$/.test(String(w).trim()) ? Number(w) : 'idle';
+      out.wait = w === 'change' ? w : typeof w === 'number' ? w : /^\d+$/.test(String(w).trim()) ? Number(w) : 'idle';
       delete out.time; delete out.duration;
       break;
     }
-    case 'waitFor': out.waitFor = String(first(o.text, o.value, o.target, '')); delete out.text; break;
+    case 'waitFor': if (o.role) out.role = o.role; out.waitFor = String(first(o.text, o.value, o.target, '')); delete out.text; break;
     case 'goto': out.goto = String(first(o.url, o.value, o.target, '')); break;
     case 'press': out.press = String(first(o.key, o.value, o.text, '')); delete out.text; if (t !== undefined && !(typeof t === 'string' && t === out.press)) out.target = t; break;
     case 'find': out.find = String(first(o.text, o.query, o.value, typeof t === 'string' ? t : undefined, '')); delete out.text; delete out.query; break;
-    case 'read': out.read = /^(text|table|cards|fields|describe)$/.test(String(o.mode || o.value || '')) ? String(o.mode || o.value) : 'text'; if (t !== undefined) out.target = t; break;
+    case 'read': out.read = /^(text|table|cards|fields|describe|progress|style)$/.test(String(o.mode || o.value || '')) ? String(o.mode || o.value) : 'text'; if (t !== undefined) out.target = t; break;
     case 'scroll': out.scroll = first(o.direction, o.value, t, 'down'); break;
     case 'back': out.back = true; break;
     case 'tab': out.tab = first(o.value, t, 'list'); break;
@@ -106,10 +107,10 @@ function fromString(s) {
     const kv = /^((?:f\d+)?e\d+)\s*[:=,+|]\s*([\s\S]*)$/.exec(v);
     if (kv) return { [act]: kv[1], [act === 'select' ? 'option' : 'text']: kv[2] };
   }
-  if (act === 'wait') return { wait: /^\d+$/.test(v) ? Number(v) : 'idle' };
+  if (act === 'wait') return { wait: v==='change' ? v : /^\d+$/.test(v) ? Number(v) : 'idle' };
   if (act === 'back') return { back: true };
   if (act === 'dialog') return { dialog: /dismiss|cancel/i.test(v) ? 'dismiss' : 'accept' };
-  if (act === 'read') return { read: /^(text|table|cards|fields|describe)$/.test(v) ? v : 'text' };
+  if (act === 'read') return { read: /^(text|table|cards|fields|describe|progress|style)$/.test(v) ? v : 'text' };
   if (act === 'scroll' && /^-?\d+$/.test(v)) return { scroll: Number(v) };
   if (act === 'tab') return { tab: /^\d+$/.test(v) ? Number(v) : v || 'list' };
   return v ? { [act]: v } : null;
@@ -177,7 +178,25 @@ export function normalizeSteps(steps) {
       const o = fromString(s);
       return o ? { ...o, fixed: `${JSON.stringify(s).slice(0, 60)} -> ${show(o)}` } : s;
     }
-    if (s && typeof s === 'object' && !Array.isArray(s) && hasAction(s)) return swapTarget(s);
+    // Haiku: {name:"scroll:bottom"} e {type:"fill",name:"e16",text:"..."}.
+    // Non interpretare nomi di pulsanti o target type ordinari come comandi.
+    if (s && typeof s === 'object' && !Array.isArray(s)) {
+      // 0.5.32: {"step":"scroll:all"} (Haiku) is the string form wrapped in an object
+      if (Object.keys(s).length === 1 && typeof s.step === 'string') {
+        const o = fromString(s.step);
+        if (o) return { ...o, fixed: `${show(s)} -> ${show(o)}` };
+      }
+      if (Object.keys(s).length === 1 && typeof s.name === 'string' && /^scroll:(top|bottom|up|down|all)$/.test(s.name)) {
+        const o = fromString(s.name);
+        return { ...o, fixed: `${show(s)} -> ${show(o)}` };
+      }
+      if (['type', 'fill'].includes(s.type) && typeof s.text === 'string' && typeof s.name === 'string' &&
+          s.name.trim() && Object.keys(s).every((k) => ['type','name','text','role','row','n'].includes(k))) {
+        const o = { [s.type]: targetOf(s, true), text: s.text };
+        return { ...o, fixed: `${show(s)} -> ${show(o)}` };
+      }
+      if (hasAction(s)) return swapTarget(s);
+    }
     if (!s || typeof s !== 'object' || Array.isArray(s)) return s;
     const o = fromVerb(s);
     if (o) return { ...o, fixed: `${show(s)} -> ${show(o)}` };

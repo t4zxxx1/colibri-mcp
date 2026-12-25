@@ -17,6 +17,8 @@ export const TMP = path.join(os.tmpdir(), 'colibri-test');
 export const TEST_ENV = {
   CB_CHROME_PATH: process.env.TEST_CHROME || '',
   CB_HEADLESS: process.env.TEST_HEADLESS ?? 'true',
+  // 0.5.30: the product speaks English by default; the historical checks were written against the Italian messages
+  CB_READ_LANG: process.env.TEST_LANG ?? 'it',
   CB_EXTRA_ARGS: process.env.TEST_CHROME_ARGS ?? '--no-sandbox --disable-dev-shm-usage',
   // nei test una verifica non apre mai una finestra visibile
   CB_HUMAN_SHOW: 'false',
