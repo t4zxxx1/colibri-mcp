@@ -2,6 +2,8 @@
 
 ## 0.6.0
 
+In a comparison of 2,160 sessions, each exact answer cost 28–34% less than with Browser Use and 37–40% less than with Playwright MCP. Results by group, method and limits: [Colibri 0.6.0](https://github.com/t4zxxx1/colibri-mcp/blob/main/docs/release-0.6.0.md).
+
 Fewer waits for nothing, fewer empty texts without an explanation, fewer wasted calls. Tools and parameters are unchanged; some calls that used to fail for their form now work. What Colibri clicks is unchanged: only a button named to the letter.
 
 Speed

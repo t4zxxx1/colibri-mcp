@@ -1,28 +1,23 @@
-> [!WARNING]
-> **Beta della 0.6.0.** Questo ramo è un'anteprima da provare. La versione stabile su npm è ancora la 0.5.14. I benchmark di questa pagina sono stati misurati su versioni precedenti, non sulla 0.6.0.
->
-> Limiti noti:
-> - Una riga che si aggiunge a un elenco già pieno, circa mezzo secondo o più dopo che la pagina si è fermata, può non essere letta, senza avviso.
-> - Sulle pagine che vietano il riuso (`no-store`), un valore chiesto con un POST in ritardo può mancare quando la pagina si rilegge dall'indirizzo. La risposta lo dice: ometti `url` per leggere la scheda aperta.
-> - Una pagina bloccata in uno script senza fine rende inutilizzabile la sua scheda finché non riavvii Colibri.
-> - Più affidabile non vuol dire più veloce: una chiamata tipica può durare un po' più che nella 0.5.33, perché aspetta i dati che arrivano tardi.
-
 <div align="center" id="top">
 
-<img src="docs/assets/hero.svg" alt="Colibri MCP — il browser colibrì per agenti AI" width="100%"/>
+<h1>Colibri</h1>
 
-<h3>🐦 Il browser colibrì per agenti AI — piccolo, veloce, preciso.</h3>
+<a href="docs/assets/colibri-0.6.0-it.mp4"><img src="docs/assets/demo-0.6.0-it.gif" alt="Colibri apre un negozio, filtra, confronta e sceglie la lampada disponibile più economica" width="100%"/></a>
 
-<p><b>Il tuo agente legge le pagine web come poche centinaia di token di testo, non come screenshot o alberi di accessibilità da 5.000 token.</b><br/>
-Nel <a href="docs/benchmark.md">benchmark storico</a> della 0.5.12, <b>83× meno token</b> degli screenshot · <b>11× meno</b> di Playwright MCP · <b>2× meno</b> di Playwright CLI.<br/>
-Con la 0.5.14 su <a href="docs/real-model.md">25 compiti su siti reali</a>, <b>dal 68 al 74% più economico</b> di Playwright CLI, con almeno le stesse prove riuscite fuori dai login, che Colibri lascia a te.</p>
+<sub><a href="docs/assets/colibri-0.6.0-it.mp4"><b>▶ Guarda il video completo con l'audio (36 s)</b></a> · Sito dimostrativo, sequenze abbreviate</sub>
+
+<h3>La tua AI conosce il web. Con Colibri lo usa.</h3>
+
+<p>Apre i siti, filtra, confronta, compila i moduli e ti porta il risultato, nel tuo Chrome.<br/>
+<b>Più risposte esatte di Browser Use e Playwright MCP, a un costo fino al 40% più basso e in meno tempo.</b><br/>
+<sub>120 compiti, 2 modelli, 2.160 sessioni. <a href="#benchmark">Guarda i risultati</a></sub></p>
 
 <p>
 <a href="https://www.npmjs.com/package/@t4zxxx1/colibri-mcp"><img alt="npm" src="https://img.shields.io/npm/v/@t4zxxx1/colibri-mcp?style=for-the-badge&logo=npm&color=cb3837&labelColor=0d1117"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/t4zxxx1/colibri-mcp?style=for-the-badge&color=22d3ee&labelColor=0d1117"/></a>
 <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/licenza-MIT-a78bfa?style=for-the-badge&labelColor=0d1117"/></a>
 <a href="https://modelcontextprotocol.io"><img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-34d399?style=for-the-badge&labelColor=0d1117"/></a>
-<a href="docs/benchmark.md"><img alt="Benchmark" src="https://img.shields.io/badge/benchmark-11_metodi-f59e0b?style=for-the-badge&labelColor=0d1117"/></a>
+<a href="docs/release-0.6.0.it.md"><img alt="Benchmark" src="https://img.shields.io/badge/benchmark-2160_sessioni-f59e0b?style=for-the-badge&labelColor=0d1117"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/stargazers"><img alt="Stelle" src="https://img.shields.io/github/stars/t4zxxx1/colibri-mcp?style=for-the-badge&color=f472b6&labelColor=0d1117"/></a>
 <a href="https://glama.ai/mcp/servers/t4zxxx1/colibri-mcp"><img alt="Colibri MCP server on Glama" src="https://glama.ai/mcp/servers/t4zxxx1/colibri-mcp/badges/score.svg" height="28"/></a>
 <a href="https://github.com/sponsors/t4zxxx1"><img alt="Sostieni Colibrì" src="https://img.shields.io/badge/sostieni-%E2%99%A5-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=0d1117"/></a>
@@ -43,7 +38,7 @@ Con la 0.5.14 su <a href="docs/real-model.md">25 compiti su siti reali</a>, <b>d
 </div>
 
 ```bash
-claude mcp add colibri -- npx -y @t4zxxx1/colibri-mcp     # oppure: codex / copilot / gemini mcp add …
+claude mcp add colibri -- npx -y @t4zxxx1/colibri-mcp
 ```
 
 <div align="center">
@@ -56,23 +51,45 @@ claude mcp add colibri -- npx -y @t4zxxx1/colibri-mcp     # oppure: codex / copi
 
 ---
 
+<a id="esempi"></a>
+
+## 💬 Tu chiedi. Colibri lo fa.
+
+Un'AI da sola ti spiega *come* si fa. Con Colibri **lo fa**.
+
+| Tu dici | Senza browser | Con Colibri |
+|---|---|---|
+| *"Trovami la lampada disponibile più economica"* | Ti spiega come cercarla | Apre il negozio, filtra, confronta e ti porta la lampada con il prezzo |
+| *"Trovami un treno Napoli → Roma domani dopo le 9"* | Ti consiglia dei siti | Compila la ricerca ed elenca i treni con i prezzi |
+| *"Compila questa domanda con i miei dati"* | Ti scrive il testo da copiare | Compila il modulo e ti chiede l'ok prima di inviarlo |
+| *"Quanto ho pagato di luce a novembre?"* | Non può vederlo | Lo legge sul sito dove hai già fatto l'accesso |
+| *"Somma le fatture sopra i 1.000 € su tutte le 6 pagine"* | Ti chiede di incollarle | Scorre le pagine e fa la somma esatta |
+
+<div align="right"><a href="#top">↑ torna su</a></div>
+
+---
+
 <a id="perche"></a>
 
 ## ✨ Perché Colibri
 
-Gli agenti che navigano consumano token nel modo più costoso possibile: uno **screenshot costa ~1.366 token**, uno snapshot dell'albero di accessibilità **4.400–7.700 token per pagina**, e ogni chiamata in più costringe il modello a **rileggere tutta la conversazione**.
+<img src="docs/assets/results-0.6.0.it.svg" alt="Colibri 0.6.0: fino al 40% in meno per risposta esatta, meno della metà degli errori con Haiku 5.5, fino al 57% di token in meno di Playwright MCP" width="100%"/>
 
-**Colibri trasforma ogni pagina in poche centinaia di token di righe semplici** — campi, valori, stato e segnali di rischio — esegue **fino a 40 passi in una chiamata**, risponde con **solo ciò che è cambiato** e compila i moduli con un **motore locale** che non richiede chiavi API e costa **zero token**.
+- 🎯 **Risposte che puoi usare.** Il numero più alto di risposte esatte con entrambi i modelli: 98,1% con Sonnet 5.5 e 96,9% con Haiku 5.5. *Esatta* vuol dire che ogni elemento e ogni valore sono giusti.
+- 💸 **Con lo stesso budget fai di più.** Ogni risposta esatta è costata dal 28 al 34% in meno che con Browser Use e dal 37 al 40% in meno che con Playwright MCP.
+- 🧠 **Anche un modello piccolo rende molto.** Con Haiku 5.5 Colibri ha fatto 11 errori in 360 prove. Browser Use 27, Playwright MCP 32.
+- 📝 **Moduli compilati al posto tuo.** Dai i tuoi dati con parole tue. Un motore locale li abbina ai campi, senza chiave API.
+- 🛡️ **L'ultima parola è tua.** Colibri ti chiede l'ok prima di inviare, pagare o eliminare. L'AI non scrive mai password, carte o codici usa e getta.
+- 🏠 **Il tuo Chrome, i tuoi accessi.** Gira sul tuo computer, senza nessun server di Colibri in mezzo.
+- 🔌 **Tieni l'agente che preferisci.** Claude, Codex, Copilot, Gemini CLI, Cursor, VS Code e qualsiasi altro client MCP.
 
-- ⚡ **Più economico, più veloce.** Una domanda di 22 campi su due pagine in **3 chiamate, 29.750 token, ~20 s** — contro 318.910 token con Playwright MCP e 2,48 milioni con gli screenshot
-- 🧠 **Compila i moduli da solo.** Passi i dati con le etichette dell'utente (`"P.IVA": "…"`, `"data inizio": "03/11/2026"`); un motore locale calibrato li abbina ai campi — **98,6%** di accuratezza su 419 casi, senza chiave API
-- 🔌 **Funziona ovunque.** Claude Code, Claude Desktop, Codex, Copilot (CLI e VS Code), Gemini CLI, Cursor, Cline, Windsurf — qualsiasi client MCP, senza bisogno di un terminale
-- 🛡️ **Sicuro per impostazione.** Invio / pagamento / eliminazione aspettano il tuo ok (`!c`); password, carte e OTP non vengono **mai** scritti dall'AI (`!x`)
-- 🏠 **Gira sul tuo computer.** Il tuo Chrome, il tuo profilo, i tuoi accessi. Può anche collegarsi al Chrome che hai già aperto. Nessun server di Colibri in mezzo: le pagine arrivano direttamente dai siti e `browse_search` interroga un motore di ricerca pubblico (DuckDuckGo, Bing di riserva)
+**Gratuito, open source, si installa con una riga.** Nessun account, nessuna chiave API.
 
-<div align="center">
-<img src="docs/assets/terminal.svg" alt="Demo di browse_task: 21 etichette dell'utente abbinate a 21 campi senza leggere la pagina" width="100%"/>
-</div>
+```bash
+claude mcp add colibri -- npx -y @t4zxxx1/colibri-mcp
+```
+
+Poi prova: *"Usa Colibri per trovare la lampada da scrivania disponibile più economica su [il tuo negozio preferito]."*
 
 <div align="right"><a href="#top">↑ torna su</a></div>
 
@@ -86,7 +103,7 @@ Gli agenti che navigano consumano token nel modo più costoso possibile: uno **s
 <img src="docs/assets/agents.svg" alt="Una riga, qualsiasi agente: Claude Code, Codex, Copilot CLI, Gemini CLI, VS Code, Claude Desktop, Cursor, Windsurf" width="100%"/>
 </div>
 
-Servono solo **Node.js ≥ 18** e **Chrome o Edge**. `npx` scarica Colibri da GitHub e lo avvia sul tuo computer.
+Servono solo **Node.js ≥ 18** e **Chrome o Edge**. `npx` scarica Colibri da npm e lo avvia sul tuo computer.
 
 | Il tuo agente | Installazione |
 |---|---|
@@ -213,84 +230,24 @@ cd colibri-mcp && npm ci --omit=dev
 
 ---
 
-<a id="esempi"></a>
-
-## 💬 Cosa puoi chiedere
-
-Parla con il tuo agente come sempre: Colibri sceglie il tool giusto.
-
-| Tu dici | Cosa succede |
-|---|---|
-| *"Compila la domanda del portale fornitori con questi dati: …"* | `browse_task` abbina le tue etichette al modulo, chiede solo se ha dubbi, aspetta il tuo ok prima di inviare |
-| *"Trovami un treno Napoli → Roma domani dopo le 9, dal più economico"* | Una chiamata: apre, compila la ricerca, legge i risultati con una riga per treno e i prezzi |
-| *"Apri il progetto PF-2026-115 e leggimi le edizioni"* | Apre l'elenco, clicca il collegamento della riga giusta, legge la tabella — 2 chiamate |
-| *"Confronta il prezzo di questo televisore su tre negozi"* | Legge solo i campi che chiedi (`prezzo, classe energetica, dimensioni`) su ogni pagina, in schede in background |
-| *"Somma le fatture sopra i 1.000 € su tutte le 6 pagine"* | Uno script locale scorre le pagine e somma in modo esatto; in chat entra solo il risultato |
-| *"Lavora nella scheda che ho aperto"* | La modalità attach usa il tuo Chrome di tutti i giorni, con tutti i tuoi accessi |
-
-<div align="right"><a href="#top">↑ torna su</a></div>
-
----
-
 <a id="benchmark"></a>
 
 ## 📊 Benchmark
 
-Stesse pagine, stessi compiti, **11 metodi**. Tutti hanno completato tutti i compiti, con verifica automatica. **"Contesto totale"** è la somma dei token che il modello rilegge in tutti i turni — ciò che determina davvero costo e lentezza.
+**Primo per risposte esatte, costo e tempo mediano, con entrambi i modelli.**
 
-<div align="center">
-<img src="docs/assets/token-race.svg" alt="Token di contesto totali per il compito T1 con undici metodi" width="100%"/>
-</div>
+![Costo di 1.000 risposte esatte](docs/assets/cost-0.6.0.it.svg)
 
-| Contesto totale (token) · tempo | **T1** modulo di 22 campi, 2 pagine | **T2** elenco → tabella di dettaglio | **T3** navigazione da una home pesante |
+| 120 compiti, 3 prove ciascuno | **Colibri 0.6.0** | Browser Use 1.0.12 | Playwright MCP 0.0.88 |
 |---|---|---|---|
-| Screenshot (computer use) | 2.480.688 · 154 s | 34.630 · 13 s | 23.809 · 10 s |
-| agent-browser MCP (Vercel) | 1.374.984 · 102 s | 167.751 · 17 s | 148.169 · 17 s |
-| Playwright MCP (Microsoft) | 318.910 · 52 s | 73.371 · 15 s | 69.739 · 15 s |
-| playwright-slim | 290.040 · 55 s | 73.336 · 17 s | 67.092 · 17 s |
-| Fast Playwright MCP | 120.557 · 57 s | 37.480 · 12 s | 36.481 · 12 s |
-| agent-browser CLI, senza guida | 84.276 · 34 s | 36.987 · 11 s | 26.555 · 11 s |
-| Playwright CLI (Microsoft), senza guida | 63.728 · 36 s | 35.264 · 12 s | 29.192 · 12 s |
-| **Colibri** | **29.750 · 20 s** | **22.242 · 10 s** | **13.877 · 8 s** |
+| **Sonnet 5.5**: risposte esatte | 🥇 **98,1%** | 96,7% | 95,0% |
+| Costo di 1.000 risposte esatte | 🥇 **25,70 $** | 39,22 $ | 40,84 $ |
+| Tempo mediano | 🥇 **10,0 s** | 11,7 s | 12,6 s |
+| **Haiku 5.5**: risposte esatte | 🥇 **96,9%** | 92,5% | 91,1% |
+| Costo di 1.000 risposte esatte | 🥇 **2,64 $** | 3,66 $ | 4,42 $ |
+| Tempo mediano | 🥇 **12,1 s** | 12,6 s | 13,3 s |
 
-| Per chiamata | Screenshot | Playwright MCP | Playwright CLI | agent-browser CLI | **Colibri** |
-|---|---|---|---|---|---|
-| Lettura di una pagina di modulo | 1.366 (immagine) | 5.285 | 5.465 | 4.430 | **628** |
-| Definizioni dei tool, a ogni turno | — | 4.536 | ~1.559 | ~2.295 | **1.861** (modalità script: **377**) |
-
-**Come è stato misurato.** Browser veri, risposte vere dei tool, tokenizer pubblico di Claude; ogni concorrente è usato come suggerisce la sua documentazione (agli strumenti da riga di comando viene perfino concesso di concatenare tutti i comandi di un passo in una sola chiamata). Per riprodurlo: `npm run bench`. Tabelle complete, dati chiamata per chiamata e i problemi incontrati da ogni concorrente: [docs/benchmark.md](docs/benchmark.md).
-
-> **Nota onesta.** Le pagine di prova sono nate insieme a Colibri, sul modello dei portali della pubblica amministrazione: gioca in casa. I numeri dei concorrenti sono reali, ma su altri siti i risultati possono cambiare in entrambe le direzioni. Contro i migliori strumenti da riga di comando la differenza è di circa **2×**, non 11×. Le prove su altri siti sono benvenute nelle [Issues](https://github.com/t4zxxx1/colibri-mcp/issues).
-
-### Con un modello vero, su siti reali
-
-Le tabelle qui sopra usano agenti simulati. Per questo ho fatto decidere ogni passo anche a un modello vero:
-- **Prova:** Claude Code senza interfaccia con Claude Sonnet 5.5 e Claude Haiku 5.5, 25 compiti su siti reali, 3 prove ciascuno.
-- **Ordine:** stesso giorno, strumenti a turno.
-- **Costo:** quello riportato da Claude Code, cache compresa. Conta anche il ragionamento con cui il modello decide cosa fare.
-
-| 75 prove per strumento | Colibri 0.5.13 | **Colibri 0.5.14** | Playwright CLI 0.1.25 |
-|---|---|---|---|
-| Sonnet 5.5: riuscite · costo | 62/75 · $1,871 | **72/75 · $1,234** | 74/75 · $4,822 |
-| Haiku 5.5: riuscite · costo | 60/75 · $0,171 | **70/75 · $0,136** | 72/75 · $0,419 |
-
-- **Contro Playwright CLI** (con la sua skill ufficiale caricata):
-  - costo: **-74% con Sonnet, -68% con Haiku**;
-  - tempo: dal 35 al 39% in meno.
-- **Prove riuscite:** Playwright CLI ne risolve 2 in più per modello, tutte di login. Colibri lascia il login a te per scelta: non scrive mai le password.
-  - Senza il compito di login: 72/72 contro 71/72 con Sonnet, 70/72 contro 69/72 con Haiku.
-- **Contro la 0.5.13:** 10 prove riuscite in più con ogni modello. Costo -34% con Sonnet e -20% con Haiku.
-
-> **Nota onesta.** Questi risultati hanno dei limiti:
-> - Uno dei tre set di compiti è nato dai punti deboli segnalati nei commenti all'articolo su dev.to.
-> - Due set non sono ciechi per la 0.5.14, perché alcune correzioni nascono da lì.
-> - Il verificatore è stato corretto dopo i risultati, allo stesso modo per tutti gli strumenti.
->
-> Sui set ciechi contro Playwright MCP il quadro è misto:
-> - **Sonnet:** Colibri costa il 34% in meno, con 111/117 prove riuscite contro 113/117.
-> - **Haiku:** Playwright MCP ne risolve di più, 69/69 contro 63/69.
->
-> Tabelle complete, fallimenti controllati a mano e tutte le modifiche al verificatore sono in [docs/benchmark.md](docs/benchmark.md) (in inglese: [docs/real-model.md](docs/real-model.md)).
+<sub>Trasparenza: sono l'autore di Colibri e ho fatto io questo benchmark. 60 compiti vengono da siti reali, 60 usano pagine costruite da me. <a href="docs/release-0.6.0.it.md#metodo-e-limiti">Risultati per gruppo, metodo e limiti</a> · <a href="docs/benchmark-0.6.0-sessions.csv">dati di tutte le 2.160 sessioni</a> · <a href="docs/benchmark.md">benchmark precedenti</a> · <a href="docs/real-model.md">prove precedenti con modelli veri</a></sub>
 
 <div align="right"><a href="#top">↑ torna su</a></div>
 
@@ -300,7 +257,7 @@ Le tabelle qui sopra usano agenti simulati. Per questo ho fatto decidere ogni pa
 
 ## 🆚 Colibri a confronto con le alternative
 
-Misurato sul compito T1 (modulo di 22 campi su due pagine). Tutti i dati vengono dal benchmark qui sopra.
+Misurato con Colibri 0.5.12 sul compito T1 (modulo di 22 campi su due pagine). Pagine costruite dall'autore: [metodo e tabelle complete](docs/benchmark.md).
 
 | | Screenshot | Playwright MCP | Playwright CLI¹ | agent-browser CLI¹ | Fast Playwright MCP | **Colibri** |
 |---|---|---|---|---|---|---|
@@ -312,8 +269,6 @@ Misurato sul compito T1 (modulo di 22 campi su due pagine). Tutti i dati vengono
 | Contesto totale per T1 | 2,48 M | 318.910 | 63.728 | 84.276 | 120.557 | **29.750** |
 
 ¹ Senza caricare la loro skill/guida per l'agente, cioè nella configurazione più economica.
-
-**Dove gli altri sono forti:** Playwright MCP è l'implementazione di riferimento ed è molto solido; Playwright CLI e agent-browser CLI sono ottimi in un agente da terminale come Claude Code; gli screenshot sono l'unica strada per canvas, mappe e grafici (anche Colibri lì usa uno screenshot ridotto).
 
 <div align="right"><a href="#top">↑ torna su</a></div>
 
@@ -583,13 +538,6 @@ Per una lista infinita, usa un passo `{"scroll":"all"}`. Se ricevi «elenco parz
 | `CB_SEARCH_URL` | DuckDuckGo, poi Bing | pagina/e di ricerca per `browse_search`, `{q}` = testo cercato; più indirizzi separati da spazi vengono provati in ordine |
 | `CB_CODE_MODE` | `0` | `1` = **modalità script**: un solo tool, `browse_code {code, confirm?}`, con le firme compatte (stile TypeScript) degli altri. Circa l'80% di token di definizioni in meno a ogni turno; in questa modalità niente screenshot |
 </details>
-
-### Limiti
-
-- Grafici, canvas e mappe non hanno testo: l'agente usa lo screenshot ridotto (con i riferimenti disegnati sopra) e il clic a coordinate relative.
-- Gli script locali (`script`, `browse_code`) non hanno rete, file né timer e si fermano dopo 60 s; con `CB_CODE_MODE=1` non c'è il tool screenshot.
-- Il motore di `browse_task` è un vocabolario calibrato, non un modello addestrato: con termini di settore che non conosce chiede più spesso (senza mai agire in modo sbagliato). Le risposte vengono ricordate per sito.
-- CAPTCHA e accessi li fai tu, nella finestra: Colibri non li aggira mai, si mette in pausa e riprende da solo (vedi FAQ).
 
 <div align="right"><a href="#top">↑ torna su</a></div>
 
