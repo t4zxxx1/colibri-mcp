@@ -301,14 +301,16 @@ function finish(out, hidden, en) {
 export function snapKeys(snap) {
   const keys = new Map();
   const neut = new Map();
+  const btns = new Set();
   let main = 0;
   for (const i of snap.items) {
     keys.set(i.id, lineOf(i, false));
     neut.set(i.id, lineOf(i, false, 'neutral'));
+    if (i.role === 'btn') btns.add(i.name);
     const r = snap.regions[i.reg];
     if (!(r && r.low)) main++;
   }
-  return { keys, neut, main };
+  return { keys, neut, main, btns };
 }
 
 /** Testo gia' restituito da una lettura (read/find): i ref che contiene e un test "questo testo e' gia' stato mostrato". */

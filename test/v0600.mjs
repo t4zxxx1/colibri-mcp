@@ -9,6 +9,9 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { connect } from './mcp-client.mjs';
 
+// The time limits are set on a desktop computer. A shared CI machine gets twice the time; what is read must be the same.
+const SLOW = process.env.CI ? 2 : 1;
+
 const tmp = mkdtempSync(join(tmpdir(), 'colibri-600-'));
 const hits = [];
 const sent = [];
@@ -192,11 +195,11 @@ const all = (l) => l.map(([n, p]) => n + '=' + p).join();
 try {
   // ---- paging: every row, in less time
   let r = await read({ url: u('/numbers'), js: JS, click: 'Next' });
-  ok(names(r) === all(ITEMS) && r.ms < 5000, 'paging: Next to the end gives every row', r.ms + ' ms ' + r.text);
+  ok(names(r) === all(ITEMS) && r.ms < 5000 * SLOW, 'paging: Next to the end gives every row', r.ms + ' ms ' + r.text);
   r = await read({ url: u('/numbers'), js: JS, click: '1|2|3|4|5|6|7|8', fresh: true });
   ok(names(r) === all(ITEMS), 'paging: a list of labels that starts with the current page gives every row', r.ms + ' ms ' + r.text);
   r = await read({ url: u('/numbers'), js: JS, click: '5', fresh: true });
-  ok(names(r) === all([...ITEMS.slice(0, 3), ...ITEMS.slice(12, 15)]) && r.ms < 3500, 'paging: one page number is clicked once', r.ms + ' ms ' + r.text);
+  ok(names(r) === all([...ITEMS.slice(0, 3), ...ITEMS.slice(12, 15)]) && r.ms < 3500 * SLOW, 'paging: one page number is clicked once', r.ms + ' ms ' + r.text);
   r = await read({ url: u('/slow'), js: JS, click: 'Next' });
   ok(names(r) === all(ITEMS.slice(0, 9)), 'paging: a page that answers after 2 s loses nothing', r.ms + ' ms ' + r.text);
   r = await read({ url: u('/uneven'), js: JS, click: 'Next' });
@@ -314,7 +317,7 @@ try {
   await c.call('browse_open', { url: u('/numbers') });
   await read({ js: JS, click: 'Next' });
   r = await read({ js: "return $$('.r').map(e=>({n:text('.n',e),p:'x'}))", click: 'Next' });
-  ok(r.v?.length === 24 && /reused/.test(r.text) && r.ms < 1500, 'open tab: other code on the pages already collected', r.ms + ' ms ' + r.text);
+  ok(r.v?.length === 24 && /reused/.test(r.text) && r.ms < 1500 * SLOW, 'open tab: other code on the pages already collected', r.ms + ' ms ' + r.text);
   await c.call('browse_do', { steps: [{ click: { name: '2', role: 'button' } }], view: 'none' });
   await new Promise((done) => setTimeout(done, 400));
   r = await read({ js: JS, click: 'Next' });
@@ -337,17 +340,17 @@ try {
   ok(names(r) === all(ITEMS) && /opened again/.test(r.text), 'open tab: a no-store page is opened again after a search, and the lost filter is said', r.text);
   // ---- waits
   r = await read({ url: u('/lazy'), js: "return {p:text('.price')}" });
-  ok(r.v?.p === 'EUR 90' && r.ms < 3000, 'waits: a large picture waiting for its lazy load holds nothing back', r.ms + ' ms ' + r.text);
+  ok(r.v?.p === 'EUR 90' && r.ms < 3000 * SLOW, 'waits: a large picture waiting for its lazy load holds nothing back', r.ms + ' ms ' + r.text);
   r = await read({ url: u('/spinner'), mode: 'text', selector: '.price' });
   ok(/EUR 91/.test(r.text), 'waits: a small spinner is still waited for', r.ms + ' ms ' + r.text);
   r = await read({ url: u('/closed'), js: "return {s:text('.sum'),e:text('.ex')}" });
-  ok(r.v?.s === 'Short' && r.v?.e === '' && /^\[hidden: text\("\.ex"\)/m.test(r.text) && !/CLOSED/.test(r.text) && r.ms < 2500, 'waits: a text inside a closed <details> is empty and named, without a wait', r.ms + ' ms ' + r.text);
+  ok(r.v?.s === 'Short' && r.v?.e === '' && /^\[hidden: text\("\.ex"\)/m.test(r.text) && !/CLOSED/.test(r.text) && r.ms < 2500 * SLOW, 'waits: a text inside a closed <details> is empty and named, without a wait', r.ms + ' ms ' + r.text);
   r = await read({ url: u('/opens'), js: "return {e:text('.ex')}" });
   ok(r.v?.e === 'EUR 14', 'waits: a <details> that the page opens by itself is read', r.ms + ' ms ' + r.text);
   await c.call('browse_open', { url: u('/still') });
   await new Promise((done) => setTimeout(done, 3500));
   r = await read({ js: "return {p:text('.price'),n:text('.never')}" });
-  ok(r.v?.p === 'EUR 90' && /^\[hidden: /m.test(r.text) && r.ms < 1500, 'waits: frames and components elsewhere on a tab that has been still add no wait', r.ms + ' ms ' + r.text);
+  ok(r.v?.p === 'EUR 90' && /^\[hidden: /m.test(r.text) && r.ms < 1500 * SLOW, 'waits: frames and components elsewhere on a tab that has been still add no wait', r.ms + ' ms ' + r.text);
   r = await read({ url: u('/component'), js: JS, click: 'Next' });
   ok(names(r) === all(ITEMS.slice(0, 9)), 'paging: a click that changes only the inside of a component is seen', r.ms + ' ms ' + r.text);
   // ---- fields that the static copy does not have
@@ -420,12 +423,12 @@ try {
   ok(AGAIN.test(r.text) && !sent.length, 'open tab, no-store: the same in the text modes', sent.length + ' sent ' + r.text);
   await openTab('/clock?ns', 1500);
   r = await read({ url: u('/clock?ns'), js: PZ });
-  ok(r.v?.pz === 'EUR 12' && !AGAIN.test(r.text) && r.ms < 2000, 'open tab, no-store: a clock that the code does not read costs nothing', r.ms + ' ms ' + r.text);
+  ok(r.v?.pz === 'EUR 12' && !AGAIN.test(r.text) && r.ms < 2000 * SLOW, 'open tab, no-store: a clock that the code does not read costs nothing', r.ms + ' ms ' + r.text);
   r = await read({ url: u('/clock?ns') });
-  ok(/EUR 12/.test(r.text) && r.ms < 4000, 'open tab, no-store: a clock in the text is not run after', r.ms + ' ms ' + r.text);
+  ok(/EUR 12/.test(r.text) && r.ms < 4000 * SLOW, 'open tab, no-store: a clock in the text is not run after', r.ms + ' ms ' + r.text);
   await openTab('/timer6?ns', 6300);
   r = await read({ url: u('/timer6?ns'), js: PZ });
-  ok(r.v?.pz === '' && AGAIN.test(r.text) && !/EUR 12/.test(r.text) && r.ms < 6500, 'open tab, no-store: what does not come in 3 s is missing and said', r.ms + ' ms ' + r.text);
+  ok(r.v?.pz === '' && AGAIN.test(r.text) && !/EUR 12/.test(r.text) && r.ms < 6500 * SLOW, 'open tab, no-store: what does not come in 3 s is missing and said', r.ms + ' ms ' + r.text);
   r = await read({ url: u('/timer6?ns') });
   ok(AGAIN.test(r.text) && !/EUR 12/.test(r.text), 'open tab, no-store: said in the text modes too', r.text);
   r = await read({ url: u('/timer6?ns'), mode: 'fields', fields: { n: '.n', pz: '.pz' } });
@@ -435,7 +438,7 @@ try {
   r = await read({ url: u('/visit?ns'), js: "return text('.v')" });
   ok(r.v === 'Visit ' + (seen + 1) && AGAIN.test(r.text), 'open tab, no-store: the value is the one of the new request, never the one of the tab', r.text);
   r = await read({ url: u('/visit?ns'), js: "return text('.v')", fresh: true });
-  ok(r.v === 'Visit ' + (seen + 2) && !AGAIN.test(r.text) && r.ms < 2500, 'open tab, fresh:true: a new value is no news and takes no wait', r.ms + ' ms ' + r.text);
+  ok(r.v === 'Visit ' + (seen + 2) && !AGAIN.test(r.text) && r.ms < 2500 * SLOW, 'open tab, fresh:true: a new value is no news and takes no wait', r.ms + ' ms ' + r.text);
   // the same field without a tab, and on a tab just opened
   r = await read({ url: u('/timer2'), js: PZ });
   ok(r.v?.pz === 'EUR 12', 'missing fields: drawn by a timer on a page rendered at once', r.text);
@@ -448,7 +451,7 @@ try {
   ok(r.v?.pz === 'EUR 12', 'missing fields: asked for with a click in the tab, a moment later', r.text);
   await nap(1500);
   r = await read({ js: "return {n:text('.n'),x:text('.nowhere')}" });
-  ok(r.v?.n === 'Lamp' && r.v?.x === '' && r.ms < 900, 'missing fields: a tab that has been still is not waited for', r.ms + ' ms ' + r.text);
+  ok(r.v?.n === 'Lamp' && r.v?.x === '' && r.ms < 900 * SLOW, 'missing fields: a tab that has been still is not waited for', r.ms + ' ms ' + r.text);
   // ---- calls that used to fail
   r = await read({ url: u('/arrow'), js: "return $$('.r').map(e=>({a:text(e,'.n'),b:attr('.n',e,'class'),c:attr(e,'.p','class'),d:$(e,'.n').localName,e:$$(e,'.p').length}))" });
   ok(JSON.stringify(r.v?.[0]) === '{"a":"Bolt 1","b":"n","c":"p","d":"b","e":1}', 'helpers: the root may come first or in the middle', r.text);

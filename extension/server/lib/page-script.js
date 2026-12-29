@@ -526,11 +526,18 @@ export function collectInPage(opts) {
   // link/pulsanti generici ripetuti nelle card ("Leggi tutto", "Dettagli"): il titolo della card li distingue
   const GENERIC_ACT = /^(leggi( tutto| di piu| l'articolo| altro)?|continua( a leggere)?|dettagli|dettaglio|vedi( tutto| dettagli| di piu| offerta)?|scopri( di piu)?|visualizza|apri|modifica|mostra|more|read more|details?|view( details| more)?|see more|learn more|edit|open|show|mehr( lesen)?|details anzeigen|en savoir plus|lire la suite|voir|ver mas|leer mas|saiba mais|ver detalhes)$/;
   const CARD_TITLE = 'h2,h3,h4,h5,h6,[role=heading],[class*="title" i],[class*="titolo" i],[class*="name" i],strong,b';
+  // 0.7: how many controls a container holds, counted once per container. Many links with no name of their own and the same
+  // large ancestor (a 50,000-element manual with 1,700 entries) used to recount the whole page for each link: 55 s, then an error.
+  const ctlCount = new Map();
+  const controlsIn = (a) => {
+    let n = ctlCount.get(a);
+    if (n === undefined) ctlCount.set(a, (n = a.querySelectorAll(SEL).length));
+    return n;
+  };
   function cardOf(el) {
     let a = el.parentElement;
     for (let k = 0; a && k < 6 && !GROUP_STOP.test(a.tagName); k++, a = a.parentElement) {
-      const n = a.querySelectorAll(SEL).length;
-      if (n > 8) return null;
+      if (controlsIn(a) > 8) return null;
       const h = [...a.querySelectorAll(CARD_TITLE)].find((t) => !t.contains(el) && !el.contains(t) && norm(txt(t)).length >= 3);
       if (h) return { g: a, h };
     }
@@ -584,7 +591,7 @@ export function collectInPage(opts) {
     if (!g) {
       let a = el.parentElement;
       for (let k = 0; a && k < 4 && !GROUP_STOP.test(a.tagName); k++, a = a.parentElement) {
-        if (a.querySelector('h2,h3,h4,h5,h6,[role=heading]') && a.querySelectorAll(SEL).length <= 6) {
+        if (a.querySelector('h2,h3,h4,h5,h6,[role=heading]') && controlsIn(a) <= 6) {
           g = a;
           break;
         }
@@ -1024,7 +1031,8 @@ export function collectInPage(opts) {
 
 /**
  * Popup promozionali (newsletter, sconto di benvenuto, "esperienza personalizzata") che coprono la pagina:
- * si chiudono con il loro pulsante Chiudi/×/No grazie. Mai finestre con login, pagamento, conferme o piu' campi.
+ * 0.7.0: si nascondono, senza premere il loro pulsante (un clic puo' mandare una richiesta al sito). Si riconoscono dal
+ * pulsante Chiudi/×/No grazie. Mai finestre con login, pagamento, conferme o piu' campi.
  */
 export function dismissPopupInPage() {
   const vis = (e) => {
@@ -1033,6 +1041,7 @@ export function dismissPopupInPage() {
     return r.width > 0 && r.height > 0 && s.visibility !== 'hidden' && s.display !== 'none' && +s.opacity !== 0;
   };
   const W = innerWidth * innerHeight;
+  const fields0 = (d) => [...d.querySelectorAll('input')].some((i) => /^(email|text|tel)$/i.test(i.type) && vis(i));
   const boxes = [...document.querySelectorAll('dialog[open],[role=dialog],[role=alertdialog],[aria-modal=true],[class*=modal i],[class*=popup i],[id*=popup i],[class*=newsletter i],[id*=newsletter i],[class*=lightbox i]')].filter((d) => {
     if (!vis(d) || (d.parentElement && d.parentElement.closest('dialog[open],[role=dialog],[aria-modal=true],[class*=modal i],[class*=popup i]'))) return false;
     const r = d.getBoundingClientRect();
@@ -1045,6 +1054,7 @@ export function dismissPopupInPage() {
   for (const d of boxes) {
     const text = (d.innerText || '').replace(/\s+/g, ' ').trim();
     if (/cookie|consenso|consent/i.test(text) && d.querySelectorAll('button').length >= 2) continue; // gestito dai cookie
+    if (!fields0(d) && /\berrors?\b|\berrore\b|\bnot (?:placed|sent|saved|accepted|valid|possible)\b|\b(?:could ?n[o']t|cannot|unable to|rejected|declined)\b|non (?:e' stat|è stat|riuscit|valid|possibile)|\bfailed\b|fallit|\bimport(?:ed|ing|ati|ato)\b|\bupload|\bcomplet(?:e|ed|ato)\b|(?:new|updated|nuovi) (?:terms|termini)|(?:terms|termini)[^.]{0,40}(?:changed|updated|cambiat|aggiornat)/i.test(text)) continue; // an outcome or a notice, not an offer
     if (/accedi|login|log in|sign in|password|pagamento|payment|checkout|carrello|cart|conferm|elimina|delete|verifica|captcha|et[aà]\b|age\b|18 anni|maggiorenne/i.test(text)) continue;
     const fields = [...d.querySelectorAll('input,select,textarea')].filter((i) => vis(i) && !/^(hidden|submit|button|checkbox|radio)$/i.test(i.type));
     if (fields.length > 1 || fields.some((i) => i.type === 'password')) continue;
@@ -1057,7 +1067,42 @@ export function dismissPopupInPage() {
       cands.find((b) => /\b(close|chiudi|dismiss)\b|btn-close|modal-close|popup-close/i.test(lab(b)) && (b.innerText || '').trim().length < 20);
     if (!close) continue;
     const name = (d.getAttribute('aria-label') || (d.querySelector('h1,h2,h3,[class*=title i]') || {}).innerText || text).replace(/\s+/g, ' ').trim().slice(0, 50);
-    close.click();
+    // what the page's own close would undo: the backdrop, the scroll lock and the rest of the page kept inert
+    const size = (e) => { const r = e.getBoundingClientRect(); return r.width * r.height; };
+    const flat = (e) => (e.innerText || '').replace(/\s+/g, ' ').trim();
+    const off = (e) => e.style.setProperty('display', 'none', 'important');
+    let top = d;
+    for (let a = d.parentElement; a && a !== document.body && a !== document.documentElement && flat(a) === text; a = a.parentElement) if (/fixed|sticky|absolute/.test(getComputedStyle(a).position)) top = a;
+    for (let a = top; a && a !== document.documentElement; a = a.parentElement) for (const s of a.parentElement?.children || []) {
+      if (s === a || !(s.inert || s.getAttribute('aria-hidden') === 'true') || !vis(s) || flat(s).length < 40) continue;
+      s.inert = false;
+      s.removeAttribute('aria-hidden');
+    }
+    // a dialog in the top layer blocks the page even when hidden: out and back in the document, it is no longer modal (no close event)
+    for (const m of [top, ...top.querySelectorAll('dialog[open]')]) if (m.matches('dialog:modal')) { const mark = document.createComment(''); m.replaceWith(mark); mark.replaceWith(m); }
+    off(top);
+    for (let k = 0; k < 3; k++) {
+      const c = document.elementFromPoint(innerWidth / 2, innerHeight / 2);
+      if (!c || c === document.body || c === document.documentElement ) break;
+      // the element on top, or the wrapper it fills: fixed or absolute, as large as the window, without text or controls
+      let cover = null;
+      for (let a = c; a && a !== document.body && a !== document.documentElement; a = a.parentElement) if (/fixed|absolute/.test(getComputedStyle(a).position) && size(a) >= 0.9 * W) cover = a;
+      if (!cover || flat(cover) || cover.querySelector('video,canvas,iframe,input,select,textarea,button,a[href]') || cover.matches('video,canvas,iframe,img')) break;
+      if (cover.querySelector('img') && !/backdrop|overlay|modal|popup|scrim|mask/i.test(cover.id + ' ' + cover.getAttribute('class'))) break;
+      off(cover);
+    }
+    for (const e of [document.documentElement, document.body]) {
+      const st = getComputedStyle(e);
+      if (/hidden|clip/.test(st.overflowY)) e.style.setProperty('overflow-y', 'auto', 'important');
+      if (st.pointerEvents === 'none') e.style.setProperty('pointer-events', 'auto', 'important');
+    }
+    // the other scroll lock: a fixed body, moved up by what had been scrolled
+    const bs = getComputedStyle(document.body);
+    if (bs.position === 'fixed') {
+      const y = -parseFloat(bs.top) || 0;
+      document.body.style.setProperty('position', 'static', 'important');
+      if (y > 0) window.scrollTo(0, y);
+    }
     return name || 'popup';
   }
   return '';
@@ -1357,12 +1402,36 @@ export function readTextInPage(a) {
   const reg = window.__cb;
   const codey = (t) => t.length > 30 && (((t.match(/[{};=]/g) || []).length >= 4 && (t.match(/[{};=]/g) || []).length / t.length > 0.05 && /[{;]/.test(t)) || /\bfunction\s*\(|=>\s*\{|\b(var|const|let)\s+[\w$]+\s*=[^=]|\b(window|document)\.[a-zA-Z]+\s*(\(|=[^=])|^\s*[{[]\s*"[\w$-]+"\s*:/.test(t));
   // le righe di codice si tolgono; restano intatte se si legge apposta un elemento (ref/selector) che contiene codice
-  const tidy = (s, keep) =>
-    (s || '')
+  // 0.7.0: the rows of a data table keep every cell in its place, empty ones too, one line per row: innerText puts the
+  // paragraphs of a cell on lines of their own, and a lost empty cell would move the values under another heading
+  let dataTables, preLines;
+  const rowsOfTables = () => dataTables ||= [...document.querySelectorAll('table')].slice(0, 300).flatMap((t) => {
+    if (!t.getClientRects().length || t.querySelector('table,select,textarea,pre,h1,h2,h3')) return [];
+    const rows = [...t.rows].filter((r) => r.getClientRects().length && r.cells.length);
+    if (rows.length < 2 || rows.length > 3000 || !t.querySelector('th') || rows.filter((r) => r.cells.length > 1).length < rows.length / 2) return [];
+    const from = (t.innerText || '').trim();
+    const cells = rows.map((r) => [...r.cells].filter((c) => getComputedStyle(c).display !== 'none').map((c) => (c.innerText || '').trim()));
+    if (!from || cells.some((r) => r.some((c) => c.length > 1500))) return [];
+    const lines = cells.filter((r) => r.some(Boolean)).map((r) => r.map((c) => c.replace(/\s*\n\s*/g, ' · ').replace(/\s+/g, ' ')).join(r.length === 2 ? ' | ' : '|'));
+    const cap = (t.caption?.innerText || '').trim();
+    return [{ from, to: (cap ? cap + '\n' : '') + lines.join('\n'), lines }];
+  }).sort((x, y) => y.from.length - x.from.length); // a table whose text begins another one comes after it
+  const tidy = (s, keep) => {
+    s ||= '';
+    const rows = new Set();
+    if (s.includes('\t')) for (const t of rowsOfTables()) {
+      const at = s.indexOf(t.from);
+      if (at < 0) continue;
+      s = s.split(t.from).join(t.to);
+      for (const l of t.lines) rows.add(l);
+    }
+    // tabs inside preformatted text are its own, not cells
+    if (keep) preLines ||= new Set([...document.querySelectorAll('pre')].flatMap((p) => (p.innerText || '').split('\n')).filter((l) => l.includes('\t')).map((l) => l.trim()));
+    return s
       .split('\n')
-      .filter((l) => keep || !codey(l))
+      .filter((l) => keep || rows.has(l) || !codey(l))
       .map(l => {
-        if (keep || !l.includes('\t')) return l;
+        if (!l.includes('\t') || (keep && preLines.has(l.trim()))) return l;
         const sep = l.indexOf('\t') === l.lastIndexOf('\t') ? ' | ' : '|';
         return l.replace(/([^\t])\t+(?=[^\t])/g, '$1'+sep);
       })
@@ -1370,6 +1439,7 @@ export function readTextInPage(a) {
       .replace(/[ \t]+/g, ' ')
       .replace(/\n{3,}/g, '\n\n')
       .trim();
+  };
   // The range ends at the next peer/ancestor heading, including when headings
   // are nested in different containers. Read rendered nodes without moving them.
   const heading = 'h1,h2,h3,h4,h5,h6,[role=heading]';
@@ -1863,6 +1933,55 @@ export function readTableInPage(a) {
     const label = '@' + index + ' (' + rows.length + ') ' + (name.length > 110 ? name.slice(0,109)+'…' : name);
     return {el, index, rows, header, caption, hidden, grouped, label:label+(hidden?' [hidden]':'')};
   };
+  // 0.7.0: what the page itself says about rows not shown yet: a count larger than the rows, a "Show all" / "Load more" / "Next"
+  // control. Looked for around the list only, up to where another table begins. Reported, never pressed.
+  const MORE=/^(?:\+\s*\d+ more|(?:show|view|see|load|display)\s+(?:all|more|\d+ more|next \d+)(?:\s*[\p{L}\d()]+){0,4}|expand all|more (?:results|items|entries|rows)|(?:mostra|visualizza|carica|vedi)\s+(?:tutt[ieo]|altr[ieo]|di pi[uù])(?:\s+[\p{L}\d()]+){0,2})$/iu;
+  // "Next" alone may belong to a carousel or a wizard: it counts only beside a count, or in what is marked as pagination
+  const NEXT=/^(?:next(?: page)?|more|pagina successiva|successiv[ao]|avanti)$/i;
+  const partialOf = (own, total) => {
+    const all=Array.from(document.querySelectorAll(TABLE)).filter(shown);
+    let root=null;
+    for (let p=own[0].parentElement; p && p!==document.documentElement; p=p.parentElement) {
+      if (own.length>1 && !p.contains(own.at(-1))) continue;
+      if (all.some(t=>p.contains(t) && !own.some(o=>o===t || o.contains(t) || t.contains(o)))) break;
+      root=p;
+      if (p.matches('main,[role=main]')) break;
+    }
+    if (!root) return;
+    // what lies in the rows, or in the head, foot or side of the page (the foot of the list's own block is fine)
+    const out=e=>{
+      if (own.some(o=>o.contains(e))) return !e.closest('tfoot,caption');
+      const f=e.closest('header,footer,aside');
+      return f && (root===document.body || !root.contains(f));
+    };
+    // 3.5 is not a count; 1,050 and 1.050 are
+    const num=x=>/^\d{1,3}(?:[.,]\d{3})+$|^\d+$/.test(x=x.replace(/[.,]+$/,'')) ? Number(x.replace(/[.,]/g,'')) : 0;
+    const counts=[], names=[], nexts=[];
+    let whole=false;
+    for (const e of root.querySelectorAll('p,span,div,li,strong,b,small,em,h1,h2,h3,h4,output,caption,button')) {
+      if (e.childElementCount>4 || own.some(o=>e.contains(o))) continue;
+      const t=e.textContent.length<200 ? norm(e.textContent) : '';
+      if (!t || t.length>120 || !/\d/.test(t) || Array.from(e.children).some(k=>norm(k.textContent)===t) || out(e) || !shown(e)) continue;
+      const page=/^(?:page|pagina)\s+(\d+)\s*(?:of|di|\/)\s*(\d+)\b/i.exec(t);
+      const range=/\d[\d.,]*\s*(?:[-–—]|to|a)\s*\d[\d.,]*\s+(?:of|di|su)\s+(\d[\d.,]*)/i.exec(t) || /\b(?:showing|showed|shown|displaying|mostrat[ieo]|visualizzat[ieo])\b.*?(?:of|di|su)\s+(\d[\d.,]*)/i.exec(t);
+      // the whole text is the count ("48 entries in East"), not a sentence with a number, nor "10 items per page"
+      const noun=/^(?:(?:found|showing|total|all|trovat[ieo]|totale)\b:?\s*)?(\d[\d.,]*)\s+(?:total\s+)?(?:results?|entries|items|products|records|rows|matches|risultati|voci|elementi|prodotti|righe)(?=$|\s*[(:]|\s+(?:in|for|found|total|match|per la|trovat|di|su)\b)(?!.*\b(?:per page|a pagina)\b)/i.exec(t);
+      const n=range ? num(range[1]) : noun ? num(noun[1]) : 0;
+      if (n && n===total) whole=true;
+      if (page ? Number(page[1])<Number(page[2]) : n>total) counts.push(t);
+    }
+    for (const e of root.querySelectorAll('button,[role=button],input[type=button],a[href]')) {
+      if (names.length>=3 || nexts.length>=3 || out(e) || e.disabled || e.getAttribute('aria-disabled')==='true' || !shown(e)) continue;
+      const t=norm(e.innerText || e.value || e.getAttribute('aria-label')).replace(/[^\p{L}\p{N})]+$/u,'');
+      // a link "View all" usually leads to another list
+      if (t.length<=40 && MORE.test(t) && !(e.localName==='a' && /^(?:view|see|vedi)\b/i.test(t)) && !names.includes(t)) names.push(t);
+      else if (NEXT.test(t) && !nexts.includes(t) && (counts.length || e.rel==='next' || e.closest('[class*=pagin i],[id*=pagin i],[aria-label*=pagin i],[class*=pager i],[id*=pager i]'))) nexts.push(t);
+    }
+    // the page counts exactly these rows: nothing is missing, whatever its buttons say
+    if (whole && !counts.length) return;
+    names.push(...nexts);
+    return counts.length || names.length ? {counts:[...new Set(counts)].slice(0,2), names:names.slice(0,3)} : undefined;
+  };
   const across = a.selector === '@*';
   if (across && (a.ref || !a.alts?.length)) return {err:'@* requires filter with exact keys and no ref'};
   let index = /^@\d+$/.test(a.selector || '') ? Number(a.selector.slice(1)) : null;
@@ -1915,7 +2034,7 @@ export function readTableInPage(a) {
             const all=Array.from(nodes).filter(shown).map(nd=>cols.map(c=>{const e=Array.from(nd.querySelectorAll(c)).find(x=>!x.firstElementChild); return e ? norm(e.textContent) : '';}).join('\t'));
             const note='['+(a.en ? 'no table: '+all.length+' repeated blocks "'+sel+'" read as rows' : 'nessuna tabella: '+all.length+' blocchi ripetuti "'+sel+'" letti come righe')+']\n';
             const alts=a.alts || [];
-            const meta={header:cols, note, info:'', multi:false, selected:0};
+            const meta={header:cols, partial:partialOf(Array.from(nodes),all.length), note, info:'', multi:false, selected:0};
             if (a.cache && !alts.length && all.length<=a.maxRows) return {...meta, start:0, total:all.length, rows:all, complete:true};
             const hits=alts.length ? all.filter(row=>{const v=(a.column ? row.split('\t')[a.column-1] || '' : row).toLowerCase(); return alts.some(x=>v.includes(x));}) : all;
             return {...meta, start:a.offset, total:hits.length, original:alts.length ? all.length : undefined, rows:hits.slice(a.offset,a.offset+a.maxRows)};
@@ -1996,7 +2115,7 @@ export function readTableInPage(a) {
       }
       if (left < 0) break;
       remaining -= rows.length;
-      out.push({selected:t.index, header:t.header, note:noteFor(t), start:0, total:rows.length, rows, complete:true});
+      out.push({selected:t.index, header:t.header, partial:partialOf([t.el],t.rows.length), note:noteFor(t), start:0, total:rows.length, rows, complete:true});
     }
     return out;
   }
@@ -2035,7 +2154,7 @@ export function readTableInPage(a) {
   const info = multi && a.en ? 'Table @'+chosen.index+'/'+tables.length+' · selector:"@0" for list\n'+tables.slice(0,6).map(t=>t.label).join('\n') : multi ? 'tabella @'+chosen.index+' di '+tables.length+' · selector:"@N" per scegliere, "@0" per elenco\n' +
     tables.slice(0,6).map(t=>t.label).join('\n') : '';
   const all = chosen.rows;
-  const meta = {header:chosen.header, note, info, multi, inventory, selected:chosen.index,
+  const meta = {header:chosen.header, partial:partialOf([chosen.el],all.length), note, info, multi, inventory, selected:chosen.index,
     companions: multi ? companions(chosen) : undefined};
   if (a.summary && (!a.cache || all.length > a.maxRows)) {
     const ends = all.length ? [rowOf(all[0]),rowOf(all.at(-1))] : [];

@@ -1,5 +1,34 @@
 # Changelog
 
+## 0.7.0
+
+With Sonnet 5.5, 479 exact answers out of 480, against 457 with Browser Use and 468 with Playwright MCP, at 37–39% lower cost per exact answer (2,880 sessions, measured on a 0.7 pre-release build). Both models, method and session data: [Colibri 0.7.0](https://github.com/t4zxxx1/colibri-mcp/blob/main/docs/release-0.7.0.md).
+
+Tables
+
+- `mode:"table"` without `max` returns the whole table when it fits in 400 rows and 16,000 characters. Before, it stopped at 40 rows: a 245-row table took seven calls, now one. A longer table comes in parts, and the answer says which rows the next call returns.
+- A table or a list that the page shows only in part says so: the count on the page ("8 of 45"), a "Show all" button, a next page. Scripts that use `colibri.tables()` get the same notice.
+- In text, the cells of a table stay apart and in their place.
+
+Reading
+
+- New helper in `js`: `section("Heading")` (or `"#id"`) gives the root of that section only, e.g. `$$("li", section("Fruit"))`. Missing or repeated headings are an error with the list of headings, never a guess, and what is left out is named.
+- A documented name such as `loading` in a manual (code, a term, a link) is no longer taken for a loading message.
+- The description asks the model to put filters, ranges and counts in the code of the first read, and lists that the code did not narrow say so.
+
+Actions
+
+- A button that appears after the steps is named, also with `view:"none"` and before a script.
+- Promotional pop-ups are hidden without pressing their buttons, so the page sends nothing because of it. The scroll lock and the backdrop that come with them are undone. Login, payment and multi-field windows are never touched.
+
+Speed
+
+- Opening a very large page no longer recounts its controls for every link: a manual of 52,676 elements went from 70 seconds and an error to 2.6 seconds.
+
+Linux
+
+- Without a window, Chrome on Linux draws a tab that is behind another one only once a second. Long lists that load on scroll could come back incomplete without a word, and every click waited for up to a second. The page in use now comes to the front before the steps. If you run 0.6.0 without a window on Linux, update.
+
 ## 0.6.0
 
 In a comparison of 2,160 sessions, each exact answer cost 28–34% less than with Browser Use and 37–40% less than with Playwright MCP. Results by group, method and limits: [Colibri 0.6.0](https://github.com/t4zxxx1/colibri-mcp/blob/main/docs/release-0.6.0.md).

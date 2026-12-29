@@ -33,6 +33,7 @@ const LAB_TIME = 80000;
 const LATE_MS = 3000; // 0.5.34: how long a rendered page may take, from its copy, to show a text that is still hidden when it has settled
 const LATE_ALL = 15000; // all the waits of a call together
 const CHECK_ONE = 15000; // a page of a batch being checked, while others wait for their turn
+const PICK_MIN = 40;
 const WAIT_END = 40000; // and none after this time from its start
 const VERIFY_END = 50000; // 0.5.34: the check of hidden text ends 50 s after the start of the call (many MCP clients give up after 60 s)
 const CACHE_MS = 600000;
@@ -209,13 +210,19 @@ function snapshotInPage(arg) {
   return { html: '<!doctype html>' + copy.outerHTML, scripts, late, frames, shadows, dupes, restored, url: location.href, title: document.title,
     covered: coveredChars > 0 && coveredChars >= total / 2, status: arg.status ? (() => {
     const re = /^(loading|please wait|caricamento|chargement|cargando|wird geladen)(?![\w-])|(?<![\w-])(loading|caricamento|chargement|cargando)\s*(…|\.\.\.)$/i;
+    // 0.7.0: "loading" can be a name in the documentation (an event, a method, a term, a link): without dots or numbers it is no
+    // status there. In a cell or a heading it may be one: it is waited for
+    const named = (e, t) => {
+      if (/…|\.\.\.|\d/.test(t)) return false;
+      return !!e.closest('code,pre,kbd,samp,dt,a[href]');
+    };
     if (document.querySelector('[aria-busy=true]:not([hidden])')) return 'aria-busy';
     const walker = document.createTreeWalker(document.body || root, NodeFilter.SHOW_TEXT);
     for (let n = walker.nextNode(), i = 0; n && i < 20000; n = walker.nextNode(), i++) {
       const t = n.textContent.trim();
       if (!t || t.length > 80 || !re.test(t)) continue;
       const e = n.parentElement;
-      if (e && !e.closest('script,style,template,noscript') && (e.checkVisibility ? e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : e.getClientRects().length)) return t.replace(/\s+/g, ' ');
+      if (e && !e.closest('script,style,template,noscript') && !named(e, t) && (e.checkVisibility ? e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : e.getClientRects().length)) return t.replace(/\s+/g, ' ');
     }
     return '';
   })() : '' };
@@ -224,13 +231,18 @@ function snapshotInPage(arg) {
 // Runs in a live or background page: visible "loading" text or aria-busy, if any.
 function loadingInPage() {
   const re = /^(loading|please wait|caricamento|chargement|cargando|wird geladen)(?![\w-])|(?<![\w-])(loading|caricamento|chargement|cargando)\s*(…|\.\.\.)$/i;
+  // 0.7.0: as in the copy above
+  const named = (e, t) => {
+    if (/…|\.\.\.|\d/.test(t)) return false;
+    return !!e.closest('code,pre,kbd,samp,dt,a[href]');
+  };
   if (document.querySelector('[aria-busy=true]:not([hidden])')) return 'aria-busy';
   const walker = document.createTreeWalker(document.body || document.documentElement, NodeFilter.SHOW_TEXT);
   for (let n = walker.nextNode(), i = 0; n && i < 20000; n = walker.nextNode(), i++) {
     const t = n.textContent.trim();
     if (!t || t.length > 80 || !re.test(t)) continue;
     const e = n.parentElement;
-    if (e && !e.closest('script,style,template,noscript') && (e.checkVisibility ? e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : e.getClientRects().length)) return t.replace(/\s+/g, ' ');
+    if (e && !e.closest('script,style,template,noscript') && !named(e, t) && (e.checkVisibility ? e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) : e.getClientRects().length)) return t.replace(/\s+/g, ' ');
   }
   return '';
 }
@@ -427,7 +439,60 @@ for(const e of z)e.setAttribute('class',e.getAttribute('data-cb-class'));
 try{return __scan(x,__q(x,r,true))}finally{for(const e of z)e.toggleAttribute('class',false)}};
 const text=(x,r)=>{if(typeof r==='string'&&x&&typeof x.querySelectorAll==='function'&&__css(r,x))[x,r]=[r,x];if(typeof x!=='string')return x?__raw(x):'';const t=__scan(x,__q(x,r,true))??__cut(x,r);if(t!==null)return t;__note(x,'a');return ''};
 const attr=(x,n,r)=>{if(typeof r==='string'){if(n&&n.nodeType)[n,r]=[r,n];else if(x&&typeof x.querySelectorAll==='function'&&typeof n==='string'&&r.trim()&&__css(n,x))[x,n,r]=[n,r,x];}if(typeof n!=='string')throw new TypeError('attr(css|element, name, root?): name must be an attribute name such as "href", got '+(n&&n.nodeType?'an element':typeof n)+(typeof r==='string'?'; did you mean attr(css, '+JSON.stringify(r)+', element)?':''));const e=__el(x,r);return e?e.getAttribute(n):null};
-const table=(x,r)=>{const t=x===undefined?$$('table',r).find(visible):__el(x,r);if(!t||!t.rows)return [];
+// 0.7.0: section("Modules") is the root of what lies between a heading and the next one of the same level or higher
+const __hs='h1,h2,h3,h4,h5,h6,[role=heading]';
+const __lv=h=>Number(h.getAttribute('aria-level'))||Number(h.localName[1])||2;
+const __sp=t=>String(t||'').replace(/[\\s\\u00a0]+/g,' ').trim();
+const __mk=t=>__sp(t).replace(/^[\\s#\\u00a7\\u00b6]+|[\\s#\\u00a7\\u00b6]+$/g,'');
+const __skip='script,style,template,button,.headerlink,.anchor,.anchorjs-link,.hash-link,.sr-only';
+const __ht=h=>{const all=__mk(h.textContent);let t='';const go=n=>{for(const c of n.childNodes){if(c.nodeType===3)t+=c.data;else if(c.nodeType===1&&!c.matches(__skip))go(c)}};go(h);return __mk(t)||all};
+const __hk=t=>__mk(t).normalize('NFKC').replace(/[\\u2018\\u2019\\u201b]/g,"'").replace(/[\\u201c\\u201d]/g,'"').toLowerCase();
+const section=(name,root)=>{
+if(root!==undefined&&typeof root?.contains!=='function')throw new TypeError('section(heading, root?): root must be an element, e.g. $("main")');
+const every=Array.from(document.querySelectorAll(__hs)).filter(h=>visible(h)&&__sp(h.textContent)),all=root?every.filter(h=>root.contains(h)):every;
+const isEl=!!name&&name.nodeType===1;
+if(typeof name!=='string'&&!isEl)throw new TypeError('section(heading text | "#id" | heading element, root?)');
+let hit=[],only=null,why='';
+// an element that is not a heading: the block that opens with its heading, or an empty anchor right before one; anything else is refused
+const near=e=>{const x=all.find(y=>y===e||y.contains(e));if(x)return x;
+const own=all.filter(y=>e.contains(y)),first=own[0];if(first){const g=document.createRange();g.setStart(e,0);g.setEndBefore(first);if(own.slice(1).some(y=>__lv(y)<=__lv(first))||__sp(g.toString())){why=' (that element is a block with more than one section: use the element itself as the root)';return null}only=e;return first;}
+if(__sp(e.textContent)||e.childElementCount)return null;const next=all.find(y=>e.compareDocumentPosition(y)&4);if(!next)return null;
+const g=document.createRange();g.setStartAfter(e);g.setEndBefore(next);return __sp(g.toString())?null:next};
+if(isEl)hit=[near(name)].filter(Boolean);
+else{if(/^#[^\\s]+$/.test(name.trim())){const e=document.getElementById(name.trim().slice(1));const x=e&&near(e);if(x)hit=[x];}
+if(!hit.length){const k=__hk(name);hit=all.filter(x=>__hk(__ht(x))===k||__hk(x.textContent)===k);}}
+const label=isEl?name.localName:JSON.stringify(name.slice(0,60));
+if(hit.length>1)throw new Error('section('+label+'): '+hit.length+' headings with that text; pass "#id", the heading element or a root: '+hit.slice(0,6).map(x=>x.localName+(x.id?'#'+x.id:'')).join(', '));
+if(!hit.length)throw new Error('section('+label+'): no such heading'+why+'. Headings: '+all.slice(0,30).map(x=>JSON.stringify(__ht(x).slice(0,40))).join(', ')+(all.length>30?' (30 of '+all.length+')':''));
+const h=hit[0],lv=__lv(h),BLOCK='aside,nav,footer,dialog,[role=complementary],[role=navigation],[role=contentinfo],[role=dialog]',zone=h.closest(BLOCK),apart=x=>{const b=x.closest(BLOCK);return !!b&&!b.contains(h)};let end=every.slice(every.indexOf(h)+1).find(x=>__lv(x)<=lv&&!h.contains(x)&&!apart(x)&&(!only||only.contains(x)));
+const others=new Map(),other=e=>{const b=e.closest(BLOCK);if(!b||b.contains(h))return false;if(!others.has(b))others.set(b,(b.matches('footer,[role=contentinfo]')&&!b.parentElement?.closest('article,main,section'))||every.some(x=>b.contains(x)&&__lv(x)<=lv)||(!!b.parentElement&&other(b.parentElement)));return others.get(b)};
+const say=t=>{const c=globalThis.__cbSeen;if(c&&c.parts.size<6)c.parts.add('section('+JSON.stringify(__ht(h).slice(0,40))+') '+t)};
+const bare=()=>{if(!end)return false;const w=document.createTreeWalker(document.body,4);w.currentNode=h;let n=w.nextNode(),full=false;for(;n&&!full&&!end.contains(n)&&(end.compareDocumentPosition(n)&2);n=w.nextNode())full=!h.contains(n)&&!!__sp(n.data)&&!n.parentElement.closest('script,style,template,noscript')&&visible(n.parentElement)&&!other(n.parentElement);return !full};
+// a list whose entries have a title of the same level (<h2> on every card): they are its entries, as in mode text with section, and this is said.
+// An entry is a block with one title of that level and something else (or made like the first one): a banner with only a title, or a block
+// with more titles, is another section. Classes do not count (one card may be "active"). With text of its own before the entries, they are
+// taken only from a list inside the <section> of the title; otherwise the section ends there, and this is said
+let none=bare();if(end){const P=h.parentElement,nested=x=>!!P&&__lv(x)===lv&&P.contains(x)&&x.parentElement!==P;if(nested(end)){
+const a=end.parentElement,q=x=>JSON.stringify(__ht(x).slice(0,40)),same=b=>b.localName===a.localName&&b.className===a.className;
+const entry=x=>{const b=x.parentElement;return x.localName===end.localName&&b.localName===a.localName&&!every.some(y=>y!==x&&b.contains(y)&&__lv(y)<=lv)&&(same(b)||__sp(b.textContent)!==__sp(x.textContent)||!!b.querySelector('img,svg,input,select,button,video'))};
+const rest=every.slice(every.indexOf(h)+1).filter(x=>__lv(x)<=lv&&!h.contains(x)&&!apart(x)&&(!only||only.contains(x))),n=rest.findIndex(x=>!nested(x)),run=n<0?rest:rest.slice(0,n),k=run.findIndex(x=>!entry(x)),its=k<0?run:run.slice(0,k);
+const span=l=>l.length+(l.length>1?' titles':' title')+' of its own level, '+(l.length>1?'from '+q(l[0])+' to '+q(l[l.length-1]):q(l[0]));
+if(its.length>1&&(none||(P.localName==='section'&&its.every(x=>x.parentElement.parentElement!==P)))){none=false;const left=run.slice(its.length),odd=its.filter(x=>!same(x.parentElement));end=left[0]||rest[run.length];
+say('includes '+span(its)+', taken as its entries'+(odd.length&&odd.length<4?' (made differently from the first: '+odd.map(q).join(', ')+')':'')+(end?'; it ends at the heading '+q(end):'')+(left.length>1?', followed by '+(left.length-1)+' more of that level in the same block':'')+'. If they are separate sections, read each by its title')}
+else if(!none)say('ends before '+span(run)+': if they are its entries, read them with their own css')}}
+const box=end?null:h.closest('main,[role=main]'),foot=!!end||!!h.closest('footer');
+const pageFoot=e=>{const f=e.closest('footer,[role=contentinfo]');return !!f&&!f.parentElement?.closest('article,main,section')};
+const inside=e=>e!==h&&!h.contains(e)&&!!(h.compareDocumentPosition(e)&4)&&(!end||(!!(end.compareDocumentPosition(e)&2)&&!e.contains(end)))&&(!box||box.contains(e))&&(foot||!pageFoot(e))&&(!root||root.contains(e))&&(!only||only.contains(e))&&(!zone||zone.contains(e))&&!other(e);
+for(const b of document.querySelectorAll(BLOCK)){if(!(h.compareDocumentPosition(b)&4)||(end&&!(end.compareDocumentPosition(b)&2))||(end&&b.contains(end))||(zone&&!zone.contains(b))||(only&&!only.contains(b))||b.contains(h)||!other(b))continue;
+const t=every.find(x=>b.contains(x));if(t&&!(b.parentElement&&other(b.parentElement))&&(end||!b.matches('footer,[role=contentinfo]')))say('leaves out the separate block '+JSON.stringify(__ht(t).slice(0,40))+': read it with its own title');}
+if(none)say('is empty: the next heading '+JSON.stringify(__ht(end).slice(0,40))+' of the same level follows at once');
+const pick=s=>{if(String(s).includes(':scope'))throw new Error('section(): no :scope here (a section is not one element); use the selector without it');const l=__q(s,document,true),got=l.filter(inside);if(!got.length&&l.length&&end)say('has none of the '+l.length+' '+JSON.stringify(String(s).slice(0,40))+' of the page: it ends at the next heading '+JSON.stringify(__ht(end).slice(0,40)));return got};
+const tops=()=>{const l=pick('*'),k=new Set(l);return l.filter(e=>!k.has(e.parentElement))};
+return {heading:h,title:__ht(h),contains:inside,querySelectorAll:pick,querySelector:s=>pick(s)[0]||null,getElementsByTagName:pick,
+get children(){return tops()},get firstElementChild(){return tops()[0]||null},
+get textContent(){return tops().map(e=>e.textContent).join('\\n')},get innerText(){return tops().filter(visible).map(e=>e.innerText??e.textContent).join('\\n')},
+toJSON(){return __sp(this.innerText)}}};
+const table=(x,r)=>{if(x&&x.heading&&!x.nodeType){r=x;x=undefined}const t=x===undefined?$$('table',r).find(visible):__el(x,r);if(!t||!t.rows)return [];
 const rows=Array.from(t.rows).filter(visible);const head=(t.tHead&&t.tHead.rows[0])||rows.find(q=>q.querySelector('th')&&!q.querySelector('td'));
 const keys=head?Array.from(head.cells).map((c,i)=>text(c)||'col'+(i+1)):[];
 return rows.filter(q=>q!==head&&q.cells.length).map(q=>Object.fromEntries(Array.from(q.cells).map((c,i)=>[keys[i]||'col'+(i+1),text(c)])))};
@@ -442,9 +507,9 @@ const NO_WAIT = 'const setTimeout=(f,ms,...a)=>globalThis.setTimeout(f,0,...a),s
 const MOVES_ROWS = /\.(?:sort|toSorted|reverse|toReversed|flatMap|splice)\s*\(/;
 function wrapCode(code, url, expression, id, cuts, bare) {
   const body = expression ? 'return (' + code + '\n);' : code;
-  return '(async()=>{globalThis.__cbSeen={id:' + id + ',m:new Map(),cuts:' + (cuts || 0) + ',tries:0,els:new Set(),o:new Map(),t:[],sel:[],src:new WeakMap(),bare:' + !!bare + '};' + PRELUDE + NO_WAIT + 'const url=' + JSON.stringify(url) + ';\nconst __r=await (async()=>{\n' + body + '\n})();\n' +
+  return '(async()=>{globalThis.__cbSeen={id:' + id + ',m:new Map(),cuts:' + (cuts || 0) + ',tries:0,els:new Set(),o:new Map(),t:[],sel:[],src:new WeakMap(),parts:new Set(),bare:' + !!bare + '};' + PRELUDE + NO_WAIT + 'const url=' + JSON.stringify(url) + ';\nconst __r=await (async()=>{\n' + body + '\n})();\n' +
     'const __j=__r===undefined?"__cb_undefined__":JSON.stringify(__r,(k,v)=>v instanceof Element?text(v):(v instanceof NodeList||v instanceof HTMLCollection)?Array.from(v,e=>text(e)):v);\n' +
-    'return [__j??null,[...globalThis.__cbSeen.m,...(globalThis.__cbSeen.full?[["!",1]]:[])],globalThis.__cbSeen.t,!!globalThis.__cbSeen.nested,__same(__r,' + MOVES_ROWS.test(code) + ')];})()';
+    'return [__j??null,[...globalThis.__cbSeen.m,...(globalThis.__cbSeen.full?[["!",1]]:[])],globalThis.__cbSeen.t,!!globalThis.__cbSeen.nested,__same(__r,' + MOVES_ROWS.test(code) + '),[...globalThis.__cbSeen.parts]];})()';
 }
 
 // does a state give less than the one before (fewer rows, or more empty texts in its rows)? Then its page may still be drawing
@@ -466,6 +531,7 @@ async function labPage(session) {
     await client.send('Fetch.enable', { patterns: [{ urlPattern: '*', requestStage: 'Request' }] });
     // every request of this tab is refused, so it does not count among the 3 background tabs that load pages
     session.releaseSlot(p);
+    await session.toFront();
     return p;
   } catch (e) {
     await session.bgClose(p);
@@ -773,22 +839,22 @@ let runs = 0;
 async function runInLab(lab, snap, code, bare) {
   await within(lab.setContent(snap.html, { waitUntil: 'domcontentloaded', timeout: 15000 }), 20000, 'copy load timeout');
   if (code == null) return { outline: await lab.evaluate(outlineInPage, 2400) };
-  let raw, seen, tally, nested, same;
+  let raw, seen, tally, nested, same, parts;
   const id = ++runs;
   try {
     try {
-      [raw, seen, tally, nested, same] = await within(lab.evaluate(wrapCode(code, snap.url, true, id, snap.dupes, bare)), 15000, 'js over 15 s');
+      [raw, seen, tally, nested, same, parts] = await within(lab.evaluate(wrapCode(code, snap.url, true, id, snap.dupes, bare)), 15000, 'js over 15 s');
     } catch (e) {
       if (!/SyntaxError/.test(String(e?.message))) throw e;
-      [raw, seen, tally, nested, same] = await within(lab.evaluate(wrapCode(code, snap.url, false, id, snap.dupes, bare)), 15000, 'js over 15 s');
+      [raw, seen, tally, nested, same, parts] = await within(lab.evaluate(wrapCode(code, snap.url, false, id, snap.dupes, bare)), 15000, 'js over 15 s');
     }
   } catch (e) {
     // code that fails on an empty text (text(css).match(…)[1]) still says which selectors were hidden
     const kept = await within(lab.evaluate((n) => (globalThis.__cbSeen?.id === n ? [[...globalThis.__cbSeen.m, ...(globalThis.__cbSeen.full ? [['!', 1]] : [])], globalThis.__cbSeen.t, !!globalThis.__cbSeen.nested] : []), id), 1000, '').catch(() => []);
     return { error: short(e), ...readOf(...kept) };
   }
-  if (raw === '__cb_undefined__') return { undef: true, value: null, ...readOf(seen, tally, nested) };
-  return { value: raw == null ? null : JSON.parse(raw), ...readOf(seen, tally, nested), same: same || {} };
+  if (raw === '__cb_undefined__') return { undef: true, value: null, ...readOf(seen, tally, nested), parts };
+  return { value: raw == null ? null : JSON.parse(raw), ...readOf(seen, tally, nested), same: same || {}, parts };
 }
 
 // [["d.price", 3], ["a.sale", 1]] → hidden: [{ css: '.price', kind: 'd', n: 3 }] (null when no text(css) found only hidden text) and
@@ -1093,7 +1159,7 @@ async function onKept(session, o, code, kept, ignored) {
     leaveUnread(results);
     await filled(lab, results, code);
     const ago = Math.round((Date.now() - kept.at) / 1000);
-    return await finish(session, lab, results, { source: 'tab ' + results[0].url + ' · ' + kept.states.length + ' states ' + kept.what + ' ' + ago + ' s ago, reused (fresh:true to ' + (o.scroll ? 'scroll' : 'click') + ' again)', max: o.max, outline: false, ignored, stopped: kept.stopped, dedupe: kept.states.length > 1, seq: !!labelsOf(o.click), paged: pagesOf(o.click), codeClicks: false, codeScrolls: false, codeWaits: CODE_WAIT.test(code || '') });
+    return await finish(session, lab, results, { source: 'tab ' + results[0].url + ' · ' + kept.states.length + ' states ' + kept.what + ' ' + ago + ' s ago, reused (fresh:true to ' + (o.scroll ? 'scroll' : 'click') + ' again)', max: o.max, outline: false, ignored, stopped: kept.stopped, dedupe: kept.states.length > 1, seq: !!labelsOf(o.click), paged: pagesOf(o.click), codeClicks: false, codeScrolls: false, codeWaits: CODE_WAIT.test(code || ''), code });
   } finally {
     await session.bgClose(lab);
   }
@@ -1341,7 +1407,7 @@ export async function readWithCode(session, o) {
       leaveUnread(results);
       if (!outline) await filled(lab, results, code);
       const what = (results[0].snap?.restored ? ' · with ' + results[0].snap.restored + ' items the page removed while scrolling (back in the copy)' : '') + (fromTop ? ' · from the top' : '') + (moves ? ' · ' + (moves + 1) + ' states (' + (seq ? 'clicked ' + (moves + idle.length) + ' of ' + seq.length + ' labels' + (idle.length ? ', ' + idle.map((x) => JSON.stringify(x.slice(0, 30))).join(' and ') + ' changed nothing' : '') : o.click !== undefined ? 'clicked "' + o.click.slice(0, 30) + '" ' + moves + '×' : 'scrolled ' + moves + '×') + (ended ? ' to the end' : '') + (pagesOf(o.click) ? ', a row still there counted once)' : ', duplicates removed)') : idle.length ? ' · clicked ' + idle.map((x) => JSON.stringify(x.slice(0, 30))).join(' and ') + ', which changed nothing' : (o.scroll || o.click !== undefined) && ended && !r.error ? ' · nothing more after ' + (o.scroll ? 'scrolling' : 'clicking') : '');
-      return await finish(session, lab, results, { source: 'tab ' + results[0].url + what, notice: asIs, max: o.max, outline, ignored, stopped, dedupe: moves > 0, seq: !!seq, paged: pagesOf(o.click), codeClicks: !moves && CODE_CLICK.test(code || ''), codeScrolls: !o.scroll && CODE_SCROLL.test(code || ''), codeWaits: CODE_WAIT.test(code || '') });
+      return await finish(session, lab, results, { source: 'tab ' + results[0].url + what, notice: asIs, max: o.max, outline, ignored, stopped, dedupe: moves > 0, seq: !!seq, paged: pagesOf(o.click), codeClicks: !moves && CODE_CLICK.test(code || ''), codeScrolls: !o.scroll && CODE_SCROLL.test(code || ''), codeWaits: CODE_WAIT.test(code || ''), code });
     }
     const queue = o.urls ? o.urls.map((u) => resolveTarget(session, u, tabUrl)) : [resolveTarget(session, o.url, tabUrl)];
     if (new Set(queue).size !== queue.length) throw new Error('Duplicate URL');
@@ -1463,7 +1529,7 @@ export async function readWithCode(session, o) {
       : results.length + ' pages (' + kinds.join('+') + (nReused ? ', ' + nReused + ' reused' : '') + ')';
     // 0.5.34 (Codex, 21/12): the tab's own address after an action, read from the address: said, as in the text modes
     const notice = results.length === 1 && !followed && kinds[0] !== 'tab' && session.actedOn(results[0].url) ? session.bypassNote(!!o.fresh) : s0?.gap || links?.snap?.gap ? session.gapNote() : '';
-    return await finish(session, lab, results, { source: (followed ? followed + ' · ' : '') + label, notice, links, max: o.max, outline, stopped, ignored, codeClicks: CODE_CLICK.test(code || ''), codeScrolls: CODE_SCROLL.test(code || ''), codeWaits: CODE_WAIT.test(code || '') });
+    return await finish(session, lab, results, { source: (followed ? followed + ' · ' : '') + label, notice, links, max: o.max, outline, stopped, ignored, codeClicks: CODE_CLICK.test(code || ''), codeScrolls: CODE_SCROLL.test(code || ''), codeWaits: CODE_WAIT.test(code || ''), code });
   } finally {
     off?.();
     // pages waiting to be read are closed, and so are the ones still loading (a time limit, a stop): the next call finds the slots free
@@ -1749,6 +1815,7 @@ function hiddenNotes(results, { states, seq, label = '' } = {}) {
     out.push('[fewer items in the rendered page' + label + (total > 1 ? ' ' + new URL(r.url).pathname.slice(0, 60) : '') + ': ' + r.fewer.slice(0, 3).join(', ') + ' in the static copy; this answer comes from the rendered page]');
   if (cut.length > 3) out.push('[fewer items in the rendered page' + label + ': on ' + (cut.length - 3) + ' more pages]');
   say('not shown yet', v, ' is hidden by visibility (a cover, a menu or an entrance animation): read anyway');
+  for (const t of [...new Set(results.flatMap((r) => r.parts || []))].slice(0, 6)) out.push('[' + t + ']');
   return out.length ? '\n' + out.join('\n') : '';
 }
 
@@ -1758,13 +1825,16 @@ async function finish(session, lab, results, meta) {
     if (results.every((r) => r.error)) throw new Error(results.length === 1 ? results[0].error : 'every page failed: ' + results[0].error);
     // 0.5.31: a page still loading says so, as in the js header (counts in the outline may still grow)
     const st = [...new Set(results.map((r) => r.snap?.status).filter(Boolean))];
-    return `[outline · ${meta.source}${st.length ? ' · page shows "' + st[0] + '"' : ''}${meta.ignored?.length ? ' · ' + meta.ignored.join(', ') + ' ignored' + (meta.ignored.some((x) => /^(selector|find|table|query)$/.test(x)) ? ' (outline covers the whole page)' : '') : ''}]\n` + (meta.notice ? meta.notice + '\n' : '') + parts.join('\n\n') + '\nNext: browse_read with js, e.g. return $$("css").map(e=>({a:text(".x",e),b:attr("a","href",e)}))';
+    return `[outline · ${meta.source}${st.length ? ' · page shows "' + st[0] + '"' : ''}${meta.ignored?.length ? ' · ' + meta.ignored.join(', ') + ' ignored' + (meta.ignored.some((x) => /^(selector|find|table|query)$/.test(x)) ? ' (outline covers the whole page)' : '') : ''}]\n` + (meta.notice ? meta.notice + '\n' : '') + parts.join('\n\n') + '\nNext: browse_read with js, e.g. return $$("css").filter(e=>/word/i.test(text(".x",e))).map(e=>({a:text(".x",e),b:attr("a","href",e)})) (filter: what the request asks; none if it wants every item)';
   }
   let tail = meta.stopped ? '\n[stopped: ' + meta.stopped + ']' : '';
   // 0.5.32 (d2): the code clicked or dispatched events in the copy, where page scripts do not run
   if (meta.codeClicks) tail += '\n' + CLICK_NOTE;
   if (meta.codeScrolls) tail += '\n' + SCROLL_NOTE;
   if (meta.codeWaits) tail += '\n' + WAIT_NOTE;
+  // 0.7.0: a long list that the code did not narrow: rows chosen by eye are the most common error
+  const listed = results.reduce((n, r) => n + (Array.isArray(r.value) ? r.value.length : 0), 0);
+  if (listed >= PICK_MIN && meta.code && !/\.filter\(|\.find\(|\.test\(|\.includes\(|\.match\(|\bif\s*\(/.test(meta.code)) tail += '\n[' + listed + ' items: if the request wants only some of them, select those in the js, not by eye]';
   const hidden = hiddenNotes(results, { states: meta.dedupe, seq: meta.seq }) + (meta.links ? hiddenNotes([meta.links], { label: ' (follow)' }) : '');
   const ok = results.filter((r) => !r.error);
   const empty = !ok.length || ok.every((r) => isEmpty(r.value));

@@ -82,9 +82,9 @@ ok(/coperto da modale "Elaborazione in corso"/.test(r) && /force/.test(r), 'clic
 
 // 6. popup newsletter chiuso da solo; finestra "Filtri" lasciata aperta
 r = (await c.call('browse_open', { url: base + '/negozio511.html' })).text;
-ok(/chiuso popup "Iscriviti alla newsletter/.test(r) && !/MODALE/.test(r) && /Guida taglie/.test(r), 'popup newsletter chiuso automaticamente', r);
+ok(/nascosto popup "Iscriviti alla newsletter/.test(r) && !/MODALE/.test(r) && /Guida taglie/.test(r), 'popup newsletter nascosto automaticamente', r);
 r = (await c.call('browse_do', { steps: [{ click: 'Filtri' }], view: 'full' })).text;
-ok(/MODALE "Filtri"/.test(r) && /Taglia M/.test(r) && !/chiuso popup/.test(r), 'finestra "Filtri" con piu\' campi non chiusa', r);
+ok(/MODALE "Filtri"/.test(r) && /Taglia M/.test(r) && !/nascosto popup/.test(r), 'finestra "Filtri" con piu\' campi non chiusa', r);
 await c.call('browse_do', { steps: [{ click: 'Chiudi' }], view: 'none' });
 
 // 5. scheda pubblicitaria aperta durante il caricamento: non diventa attiva

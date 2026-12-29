@@ -9,15 +9,15 @@
 <h3>La tua AI conosce il web. Con Colibri lo usa.</h3>
 
 <p>Apre i siti, filtra, confronta, compila i moduli e ti porta il risultato, nel tuo Chrome.<br/>
-<b>Più risposte esatte di Browser Use e Playwright MCP, a un costo fino al 40% più basso e in meno tempo.</b><br/>
-<sub>120 compiti, 2 modelli, 2.160 sessioni. <a href="#benchmark">Guarda i risultati</a></sub></p>
+<b>479 risposte esatte su 480 con Sonnet 5.5, a un costo fino al 39% più basso di Browser Use e Playwright MCP.</b><br/>
+<sub>240 compiti, 2 modelli, 2.880 sessioni. <a href="#benchmark">Guarda i risultati</a></sub></p>
 
 <p>
 <a href="https://www.npmjs.com/package/@t4zxxx1/colibri-mcp"><img alt="npm" src="https://img.shields.io/npm/v/@t4zxxx1/colibri-mcp?style=for-the-badge&logo=npm&color=cb3837&labelColor=0d1117"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/t4zxxx1/colibri-mcp?style=for-the-badge&color=22d3ee&labelColor=0d1117"/></a>
 <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/licenza-MIT-a78bfa?style=for-the-badge&labelColor=0d1117"/></a>
 <a href="https://modelcontextprotocol.io"><img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-34d399?style=for-the-badge&labelColor=0d1117"/></a>
-<a href="docs/release-0.6.0.it.md"><img alt="Benchmark" src="https://img.shields.io/badge/benchmark-2160_sessioni-f59e0b?style=for-the-badge&labelColor=0d1117"/></a>
+<a href="docs/release-0.7.0.it.md"><img alt="Benchmark" src="https://img.shields.io/badge/benchmark-2880_sessioni-f59e0b?style=for-the-badge&labelColor=0d1117"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/stargazers"><img alt="Stelle" src="https://img.shields.io/github/stars/t4zxxx1/colibri-mcp?style=for-the-badge&color=f472b6&labelColor=0d1117"/></a>
 <a href="https://glama.ai/mcp/servers/t4zxxx1/colibri-mcp"><img alt="Colibri MCP server on Glama" src="https://glama.ai/mcp/servers/t4zxxx1/colibri-mcp/badges/score.svg" height="28"/></a>
 <a href="https://github.com/sponsors/t4zxxx1"><img alt="Sostieni Colibrì" src="https://img.shields.io/badge/sostieni-%E2%99%A5-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=0d1117"/></a>
@@ -73,11 +73,12 @@ Un'AI da sola ti spiega *come* si fa. Con Colibri **lo fa**.
 
 ## ✨ Perché Colibri
 
-<img src="docs/assets/results-0.6.0.it.svg" alt="Colibri 0.6.0: fino al 40% in meno per risposta esatta, meno della metà degli errori con Haiku 5.5, fino al 57% di token in meno di Playwright MCP" width="100%"/>
+<img src="docs/assets/results-0.7.0.it.svg" alt="Colibri 0.7.0 con Sonnet 5.5: 1 errore in 480 prove, 39% in meno per risposta esatta e 57% di token in meno di Playwright MCP" width="100%"/>
 
-- 🎯 **Risposte che puoi usare.** Il numero più alto di risposte esatte con entrambi i modelli: 98,1% con Sonnet 5.5 e 96,9% con Haiku 5.5. *Esatta* vuol dire che ogni elemento e ogni valore sono giusti.
-- 💸 **Con lo stesso budget fai di più.** Ogni risposta esatta è costata dal 28 al 34% in meno che con Browser Use e dal 37 al 40% in meno che con Playwright MCP.
-- 🧠 **Anche un modello piccolo rende molto.** Con Haiku 5.5 Colibri ha fatto 11 errori in 360 prove. Browser Use 27, Playwright MCP 32.
+- 🎯 **Risposte che puoi usare.** Con Sonnet 5.5 un solo errore in 480 prove. Browser Use 23, Playwright MCP 12. *Esatta* vuol dire che ogni elemento e ogni valore sono giusti.
+- 🌍 **Anche sui siti reali.** Su pagine di 24 siti reali, 239 risposte esatte su 240 con Sonnet 5.5: il migliore dei tre.
+- 💸 **Con lo stesso budget fai di più.** Con Sonnet 5.5 ogni risposta esatta è costata il 37% in meno che con Browser Use e il 39% in meno che con Playwright MCP. Con Haiku 5.5, il 23% e il 36% in meno.
+- 📋 **Tabelle intere, in una sola lettura.** Fino a 400 righe in una volta. E se una pagina mostra solo una parte di un elenco, Colibri lo dice.
 - 📝 **Moduli compilati al posto tuo.** Dai i tuoi dati con parole tue. Un motore locale li abbina ai campi, senza chiave API.
 - 🛡️ **L'ultima parola è tua.** Colibri ti chiede l'ok prima di inviare, pagare o eliminare. L'AI non scrive mai password, carte o codici usa e getta.
 - 🏠 **Il tuo Chrome, i tuoi accessi.** Gira sul tuo computer, senza nessun server di Colibri in mezzo.
@@ -234,20 +235,22 @@ cd colibri-mcp && npm ci --omit=dev
 
 ## 📊 Benchmark
 
-**Primo per risposte esatte, costo e tempo mediano, con entrambi i modelli.**
+**Primo per risposte esatte, costo e tempo mediano con Sonnet 5.5, anche sui siti reali.**
 
-![Costo di 1.000 risposte esatte](docs/assets/cost-0.6.0.it.svg)
+![Costo di 1.000 risposte esatte](docs/assets/cost-0.7.0.it.svg)
 
-| 120 compiti, 3 prove ciascuno | **Colibri 0.6.0** | Browser Use 1.0.12 | Playwright MCP 0.0.88 |
+| Sonnet 5.5, 240 compiti, 2 prove ciascuno | **Colibri 0.7** | Browser Use 1.0.12 | Playwright MCP 0.0.88 |
 |---|---|---|---|
-| **Sonnet 5.5**: risposte esatte | 🥇 **98,1%** | 96,7% | 95,0% |
-| Costo di 1.000 risposte esatte | 🥇 **25,70 $** | 39,22 $ | 40,84 $ |
-| Tempo mediano | 🥇 **10,0 s** | 11,7 s | 12,6 s |
-| **Haiku 5.5**: risposte esatte | 🥇 **96,9%** | 92,5% | 91,1% |
-| Costo di 1.000 risposte esatte | 🥇 **2,64 $** | 3,66 $ | 4,42 $ |
-| Tempo mediano | 🥇 **12,1 s** | 12,6 s | 13,3 s |
+| **Tutti i compiti**: risposte esatte | 🥇 **99,8%** | 95,2% | 97,5% |
+| Costo di 1.000 risposte esatte | 🥇 **24,51 $** | 38,91 $ | 39,99 $ |
+| Tempo mediano | 🥇 **10,9 s** | 12,1 s | 12,9 s |
+| **Solo siti reali**: risposte esatte | 🥇 **99,6%** | 93,8% | 98,3% |
+| Costo di 1.000 risposte esatte | 🥇 **21,41 $** | 29,94 $ | 28,96 $ |
+| Tempo mediano | 🥇 **8,6 s** | 10,2 s | 10,1 s |
 
-<sub>Trasparenza: sono l'autore di Colibri e ho fatto io questo benchmark. 60 compiti vengono da siti reali, 60 usano pagine costruite da me. <a href="docs/release-0.6.0.it.md#metodo-e-limiti">Risultati per gruppo, metodo e limiti</a> · <a href="docs/benchmark-0.6.0-sessions.csv">dati di tutte le 2.160 sessioni</a> · <a href="docs/benchmark.md">benchmark precedenti</a> · <a href="docs/real-model.md">prove precedenti con modelli veri</a></sub>
+Con Haiku 5.5 Colibri è stato il più economico (2,65 $ per 1.000 risposte esatte, contro 3,45 $ e 4,17 $) e il più veloce per tempo mediano, con il 91,9% di risposte esatte contro il 92,7% di entrambi.
+
+<sub>Trasparenza: sono l'autore di Colibri e ho fatto io questo benchmark. 120 compiti vengono da siti reali, 120 usano pagine costruite da me. Misurato su una versione preliminare della 0.7. <a href="docs/release-0.7.0.it.md#metodo-e-risultati-completi">Metodo e risultati completi</a> · <a href="docs/benchmark-0.7.0-sessions.csv">dati di tutte le 2.880 sessioni</a> · <a href="docs/release-0.6.0.it.md">risultati della 0.6.0</a> · <a href="docs/benchmark.md">benchmark precedenti</a> · <a href="docs/real-model.md">prove precedenti con modelli veri</a></sub>
 
 <div align="right"><a href="#top">↑ torna su</a></div>
 
@@ -528,7 +531,7 @@ Per una lista infinita, usa un passo `{"scroll":"all"}`. Se ricevi «elenco parz
 | `CB_HUMAN_WAIT` | `50` | secondi di attesa mentre risolvi un CAPTCHA / una verifica (`0` = non aspettare) |
 | `CB_TOOLS` | `all` | profilo dei tool: `all`, `lite` (search, open, do, read: ~1.400 token per turno invece di ~2.010), `read` (search, open, read: ~660), oppure un elenco come `search,open,read` |
 | `CB_STRIP_TRACKING` | `true` | toglie `utm_*`, `gclid`, `gbraid`, `fbclid`... dagli URL aperti da Colibri |
-| `CB_CLOSE_POPUPS` | `true` | chiude i popup promozionali (newsletter, sconto di benvenuto) con il loro pulsante Chiudi/×; mai finestre di login, pagamento o con più campi |
+| `CB_CLOSE_POPUPS` | `true` | nasconde i popup promozionali (newsletter, sconto di benvenuto) senza premere i loro pulsanti, così il sito non viene avvisato; mai finestre di login, pagamento o con più campi |
 | `CB_HUMAN_SHOW` | `true` | se il browser è invisibile e la verifica non si supera da sola, riapre Chrome visibile sulla stessa pagina |
 | `CB_MODE` / `CB_CDP_URL` | `launch` | `attach` = **il tuo Chrome di tutti i giorni, già aperto** (accessi mantenuti, vedi FAQ) · `cdp` = **modalità Chrome reale**: un Chrome normale su `--remote-debugging-port=9222` |
 | `CB_TAB` | `active` (`attach`/`cdp`), `new` (`launch`) | `active` = lavora nella scheda che stai guardando · `new` = scheda propria di Colibri, chiusa all'uscita |

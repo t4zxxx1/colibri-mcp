@@ -9,15 +9,15 @@
 <h3>Your AI knows the web. Colibri lets it use the web.</h3>
 
 <p>It opens sites, filters, compares, fills in forms and brings back the result, in your Chrome.<br/>
-<b>More exact answers than Browser Use and Playwright MCP, at up to 40% lower cost, in less time.</b><br/>
-<sub>120 tasks, 2 models, 2,160 sessions. <a href="#benchmarks">See the results</a></sub></p>
+<b>479 exact answers out of 480 with Sonnet 5.5, at up to 39% lower cost than Browser Use and Playwright MCP.</b><br/>
+<sub>240 tasks, 2 models, 2,880 sessions. <a href="#benchmarks">See the results</a></sub></p>
 
 <p>
 <a href="https://www.npmjs.com/package/@t4zxxx1/colibri-mcp"><img alt="npm" src="https://img.shields.io/npm/v/@t4zxxx1/colibri-mcp?style=for-the-badge&logo=npm&color=cb3837&labelColor=0d1117"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/releases/latest"><img alt="Release" src="https://img.shields.io/github/v/release/t4zxxx1/colibri-mcp?style=for-the-badge&color=22d3ee&labelColor=0d1117"/></a>
 <a href="LICENSE"><img alt="MIT" src="https://img.shields.io/badge/license-MIT-a78bfa?style=for-the-badge&labelColor=0d1117"/></a>
 <a href="https://modelcontextprotocol.io"><img alt="MCP" src="https://img.shields.io/badge/MCP-stdio-34d399?style=for-the-badge&labelColor=0d1117"/></a>
-<a href="docs/release-0.6.0.md"><img alt="Benchmark" src="https://img.shields.io/badge/benchmark-2160_sessions-f59e0b?style=for-the-badge&labelColor=0d1117"/></a>
+<a href="docs/release-0.7.0.md"><img alt="Benchmark" src="https://img.shields.io/badge/benchmark-2880_sessions-f59e0b?style=for-the-badge&labelColor=0d1117"/></a>
 <a href="https://github.com/t4zxxx1/colibri-mcp/stargazers"><img alt="Stars" src="https://img.shields.io/github/stars/t4zxxx1/colibri-mcp?style=for-the-badge&color=f472b6&labelColor=0d1117"/></a>
 <a href="https://glama.ai/mcp/servers/t4zxxx1/colibri-mcp"><img alt="Colibri MCP server on Glama" src="https://glama.ai/mcp/servers/t4zxxx1/colibri-mcp/badges/score.svg" height="28"/></a>
 <a href="https://github.com/sponsors/t4zxxx1"><img alt="Sponsor Colibri" src="https://img.shields.io/badge/sponsor-%E2%99%A5-ea4aaa?style=for-the-badge&logo=githubsponsors&logoColor=white&labelColor=0d1117"/></a>
@@ -73,11 +73,12 @@ An AI on its own tells you *how* to do it. With Colibri, it **does it**.
 
 ## ✨ Why Colibri
 
-<img src="docs/assets/results-0.6.0.svg" alt="Colibri 0.6.0: up to 40% cheaper per exact answer, less than half the errors with Haiku 5.5, up to 57% fewer tokens than Playwright MCP" width="100%"/>
+<img src="docs/assets/results-0.7.0.svg" alt="Colibri 0.7.0 with Sonnet 5.5: 1 error in 480 runs, 39% cheaper per exact answer and 57% fewer tokens than Playwright MCP" width="100%"/>
 
-- 🎯 **Answers you can use.** The highest number of exact answers with both models: 98.1% with Sonnet 5.5 and 96.9% with Haiku 5.5. *Exact* means every item and every value is right.
-- 💸 **Your budget goes further.** Each exact answer cost 28–34% less than with Browser Use and 37–40% less than with Playwright MCP.
-- 🧠 **A small model goes a long way.** With Haiku 5.5, Colibri made 11 errors in 360 runs. Browser Use made 27, Playwright MCP 32.
+- 🎯 **Answers you can use.** With Sonnet 5.5, one error in 480 runs. Browser Use made 23, Playwright MCP 12. *Exact* means every item and every value is right.
+- 🌍 **On real websites too.** On pages from 24 real websites, 239 exact answers out of 240 with Sonnet 5.5, the best of the three.
+- 💸 **Your budget goes further.** With Sonnet 5.5, each exact answer cost 37% less than with Browser Use and 39% less than with Playwright MCP. With Haiku 5.5, 23% and 36% less.
+- 📋 **Whole tables, in one read.** Up to 400 rows at once. And when a page shows only part of a list, Colibri says so.
 - 📝 **Forms without the typing.** Give your details in your own words. A local engine matches them to the fields, with no API key.
 - 🛡️ **You have the last word.** Colibri asks you before it submits, pays or deletes. The AI never types your passwords, cards or one-time codes.
 - 🏠 **Your Chrome, your logins.** It runs on your computer, with no Colibri server in between.
@@ -234,20 +235,22 @@ cd colibri-mcp && npm ci --omit=dev
 
 ## 📊 Benchmarks
 
-**First in exact answers, cost and median time, with both models.**
+**First in exact answers, cost and median time with Sonnet 5.5, on real websites too.**
 
-![Cost of 1,000 exact answers](docs/assets/cost-0.6.0.svg)
+![Cost of 1,000 exact answers](docs/assets/cost-0.7.0.svg)
 
-| 120 tasks, 3 runs each | **Colibri 0.6.0** | Browser Use 1.0.12 | Playwright MCP 0.0.88 |
+| Sonnet 5.5, 240 tasks, 2 runs each | **Colibri 0.7** | Browser Use 1.0.12 | Playwright MCP 0.0.88 |
 |---|---|---|---|
-| **Sonnet 5.5**: exact answers | 🥇 **98.1%** | 96.7% | 95.0% |
-| Cost per 1,000 exact answers | 🥇 **$25.70** | $39.22 | $40.84 |
-| Median time | 🥇 **10.0 s** | 11.7 s | 12.6 s |
-| **Haiku 5.5**: exact answers | 🥇 **96.9%** | 92.5% | 91.1% |
-| Cost per 1,000 exact answers | 🥇 **$2.64** | $3.66 | $4.42 |
-| Median time | 🥇 **12.1 s** | 12.6 s | 13.3 s |
+| **All tasks**: exact answers | 🥇 **99.8%** | 95.2% | 97.5% |
+| Cost per 1,000 exact answers | 🥇 **$24.51** | $38.91 | $39.99 |
+| Median time | 🥇 **10.9 s** | 12.1 s | 12.9 s |
+| **Real websites only**: exact answers | 🥇 **99.6%** | 93.8% | 98.3% |
+| Cost per 1,000 exact answers | 🥇 **$21.41** | $29.94 | $28.96 |
+| Median time | 🥇 **8.6 s** | 10.2 s | 10.1 s |
 
-<sub>Disclosure: I'm the author of Colibri and I ran this benchmark. 60 tasks come from real websites, 60 use pages I built. <a href="docs/release-0.6.0.md#method-and-limits">Results by group, method and limits</a> · <a href="docs/benchmark-0.6.0-sessions.csv">data of all 2,160 sessions</a> · <a href="docs/benchmark.md">earlier benchmarks</a> · <a href="docs/real-model.md">earlier tests with real models</a></sub>
+With Haiku 5.5, Colibri was the cheapest ($2.65 per 1,000 exact answers, against $3.45 and $4.17) and the fastest at the median, with 91.9% exact answers against 92.7% for both.
+
+<sub>Disclosure: I'm the author of Colibri and I ran this benchmark. 120 tasks come from real websites, 120 use pages I built. Measured on a 0.7 pre-release build. <a href="docs/release-0.7.0.md#method-and-full-results">Method and full results</a> · <a href="docs/benchmark-0.7.0-sessions.csv">data of all 2,880 sessions</a> · <a href="docs/release-0.6.0.md">0.6.0 results</a> · <a href="docs/benchmark.md">earlier benchmarks</a> · <a href="docs/real-model.md">earlier tests with real models</a></sub>
 
 <div align="right"><a href="#top">↑ back to top</a></div>
 
@@ -528,7 +531,7 @@ For infinite lists, use one `{"scroll":"all"}` step. If the result says “elenc
 | `CB_HUMAN_WAIT` | `50` | seconds Colibri waits for you to solve a CAPTCHA / human check (`0` = don't wait) |
 | `CB_TOOLS` | `all` | tool profile: `all`, `lite` (search, open, do, read: ~1,400 tokens per turn instead of ~2,010), `read` (search, open, read: ~660), or a list like `search,open,read` |
 | `CB_STRIP_TRACKING` | `true` | remove `utm_*`, `gclid`, `gbraid`, `fbclid`... from URLs Colibri opens |
-| `CB_CLOSE_POPUPS` | `true` | close promotional popups (newsletter, welcome discount) with their own Close/× button; never login, payment or multi-field windows |
+| `CB_CLOSE_POPUPS` | `true` | hide promotional popups (newsletter, welcome discount) without pressing their buttons, so the site is not told; never login, payment or multi-field windows |
 | `CB_HUMAN_SHOW` | `true` | when headless and a check doesn't clear on its own, reopen Chrome visibly on the same page |
 | `CB_MODE` / `CB_CDP_URL` | `launch` | `attach` = **your everyday Chrome, already open** (logins kept, see FAQ) · `cdp` = **real Chrome mode**: a normal Chrome on `--remote-debugging-port=9222` |
 | `CB_TAB` | `active` (`attach`/`cdp`), `new` (`launch`) | `active` = work in the tab you are looking at · `new` = Colibri's own tab, closed on exit |

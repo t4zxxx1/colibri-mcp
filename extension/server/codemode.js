@@ -32,7 +32,7 @@ const SETUP = '(function (post, done, api, data) {' +
   'const c = { rows: freeze(d.rows) };' +
   'for (const n of parse(api)) c[n] = (a) => call(n, a);' +
   'c.text = (a) => call("read", Object.assign({ mode: "text" }, a));' +
-  'c.tables = (a) => apply(then, call("read", Object.assign({ mode: "table" }, a)), [(t) => S(t).split("\\n").filter((l) => l.includes("\\t")).map((l) => l.split("\\t"))]);' +
+  'c.tables = (a) => apply(then, call("read", Object.assign({ mode: "table" }, a)), [(t) => { const w = /^\\[(?:read as text|letto come testo).*$/m.exec(S(t)); if (w) throw new Error(w[0] + " · in a script read the table without filter and compare here"); return S(t).split("\\n").filter((l) => l.includes("\\t")).map((l) => l.split("\\t")); }]);' +
   'Object.defineProperty(globalThis, "colibri", { value: freeze(c) });' +
   'const out = (v) => (typeof v === "string" ? v : v === undefined ? "" : (stringify(v) ?? S(v)));' +
   'const run = (fn) => { let p; try { p = fn(); } catch (e) { return done(false, S(e && e.message ? e.message : e)); }' +

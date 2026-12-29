@@ -236,8 +236,8 @@ const STEPS_DOC =
   'upload:T+file, dialog:accept|dismiss+text?, find:text, read:mode+browse_read args. !c needs user OK then confirm:true on step.';
 // 0.5.31: DOM laboratory. One call reads, filters and returns JSON; the code never runs in the live tab.
 const LAB_DOC =
-  'Extract data with js on a copy of the page (the code never runs in the live tab; no network): return JSON with only the fields the answer needs, in final shape (filter, compare and count in the code), and copy it unchanged. ' +
-  'Helpers: $(css,root), $$(css,root)→array, text(el|css,root), attr(el|css,name,root), visible(el), table(el|css)→row objects. ' +
+  'Extract data with js on a copy of the page (the code never runs in the live tab; no network): return JSON with only the fields the answer needs, in final shape, and copy it unchanged. Put what the request asks (filter, range, initials, comparison, count) in the code of the first read: never list everything to choose by eye. ' +
+  'Helpers: $(css,root), $$(css,root)→array, text(el|css,root), attr(el|css,name,root), visible(el), table(el|css)→row objects, section("Heading text")→root of that section only: $$("li",section("Fruit")). ' +
   'Many pages, one call: urls:[…] (≤30), url+next (link text or CSS)+pages, url+follow (CSS of links, or code returning URLs). ' +
   'click:"Next" (paging, tabs, "more" only; label on many elements: each once; "A|B": tabs) or scroll:true: click and scroll act on the open tab (url opens it there), js reruns after each step, results joined. ' +
   'mode:"outline": repeated elements + their CSS. ' +
@@ -259,12 +259,21 @@ async function apiCall(name, args, outerConfirm) {
   return name === 'do' ? S.run(a.steps, { view: a.view }) : t.run(a);
 }
 async function runCode(code, rows, outerConfirm) {
-  const r = await runScript(code, { rows, call: (n, a) => apiCall(n, a, outerConfirm), en: !!cfg.readEnglish });
+  // colibri.tables() gives rows only: what the page says about rows not shown is told beside the result
+  const partial = new Set();
+  const call = async (n, a) => {
+    const x = await apiCall(n, a, outerConfirm);
+    const m = n === 'read' && a?.mode === 'table' && /^\[(?:only the rows shown now|solo le righe mostrate ora).*\]$/m.exec(String(x));
+    if (m) partial.add(m[0]);
+    return x;
+  };
+  const r = await runScript(code, { rows, call, en: !!cfg.readEnglish });
   // codice scritto per la pagina (document, window, querySelector): lo script gira fuori dalla pagina
   // 0.5.32: DOM helpers of browse_read js ($, $$, text, attr) used in a browse_do script: say where they exist
   const domHelper = !r.ok && /(^|[^\w$])(\$\$?|text|attr|visible|table) is not defined/.test(r.out);
   const hint = !r.ok && (domHelper || /\b(document|window|navigator|localStorage|location) is not defined/.test(r.out)) ? (cfg.readEnglish ? ' (the script runs outside the page: no document/window; use colibri.do/text/tables' + (cfg.lab ? ', or browse_read with js for DOM code' : '') + '; infinite list or "More" button: step {"scroll":"all"})' : ' (lo script gira fuori dalla pagina: niente document/window; usa colibri.do/text/tables; elenco a scorrimento o con "More": passo {"scroll":"all"})') : '';
-  return (r.ok ? '' : cfg.readEnglish ? 'script: error: ' : 'script: errore: ') + r.out + hint + (r.calls ? (cfg.readEnglish ? `\n(script: ${r.calls} calls)` : `\n(script: ${r.calls} chiamate)`) : '');
+  const told = [...partial].filter((x) => !r.out.includes(x)).slice(0, 2).map((x) => '\n' + x).join('');
+  return (r.ok ? '' : cfg.readEnglish ? 'script: error: ' : 'script: errore: ') + r.out + hint + told + (r.calls ? (cfg.readEnglish ? `\n(script: ${r.calls} calls)` : `\n(script: ${r.calls} chiamate)`) : '');
 }
 async function runDo({ steps, view, script, confirm, resume }) {
   let resumed = 0;
@@ -285,17 +294,21 @@ async function runDo({ steps, view, script, confirm, resume }) {
   // con lo script si restituiscono solo l'esito dei passi (prima parte) e il risultato dello script
   let head = '';
   let rows;
+  let shown = [];
   if (steps.length) {
     // i passi arrivano dalla chiamata MCP: i loro confirm restano validi come senza script
-    const outcome = {};
+    const outcome = { script: true };
     const out = await S.run(steps, { view: view === 'none' ? 'none' : 'full', resumed, outcome });
     const k = out.indexOf('\n---\n');
     head = k < 0 ? out : out.slice(0, k);
     rows = (k < 0 ? '' : out.slice(k + 5)).split('\n');
     if (outcome.stopped) return head;
+    shown = outcome.newButtons || [];
   } else rows = String(await S.view({})).split('\n');
   const res = await runCode(script, rows, confirm === true);
-  return (head ? head + '\n---\n' : '') + res;
+  // the view is not returned with a script: say which buttons came out with the steps, unless the script looked or acted by itself
+  const tell = shown.length && !/\bcolibri\.(?:rows|view|do|open|task)\b/.test(script);
+  return (head ? head + '\n---\n' : '') + res + (tell ? '\n' + S.newButtonsNote(shown) : '');
 }
 
 const TOOLS = [
@@ -526,7 +539,7 @@ const INSTRUCTIONS = (CODE_MODE ? [
   .filter(Boolean)
   .join('\n');
 
-const server = new McpServer({ name: 'colibri', version: '0.6.0' }, { instructions: INSTRUCTIONS });
+const server = new McpServer({ name: 'colibri', version: '0.7.0' }, { instructions: INSTRUCTIONS });
 
 for (const t of ACTIVE) {
   server.registerTool(t.name, { title: t.title, description: t.description, inputSchema: t.input, annotations: t.annotations }, wrap(t.run, t.name));

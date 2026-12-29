@@ -2,10 +2,16 @@
 // L'offset del testo filtrato conta le righe corrispondenti, quello del testo libero i caratteri.
 import { filterAlts, matchesFilter } from './render.js';
 
+// 0.7.0: a table without max arrives whole when it is not large: small models lose rows when they join pages by hand
+const TABLE_ROWS = 400, TABLE_CHARS = 16000, TABLE_MIN = 40;
+
+// a range is not a filter: said, instead of an unexplained "no rows"
+const looksRange = (f) => /\.\.|…/.test(f || '') || /^\s*\d[\d.,]*\s*[-–]\s*\d[\d.,]*\s*$/.test(f || '');
+
 export function windowFor({ mode = 'text', en=false, summary=false, selector, ref, section, query, column, offset = 0, filter, max }, background = false) {
   const table = mode === 'table';
   const alts = filterAlts(filter);
-  const limit = max || (table ? 40 : 3000);
+  const limit = max || (table ? TABLE_ROWS : 3000);
   const size = Math.max(limit, background ? (table ? 400 : 80000) : (!table && !alts.length && !max ? 4500 : 0));
   // A text query is only a hint for an exact, unique heading. Give explicit
   // scopes precedence and isolate hinted reads from unscoped cache entries.
@@ -24,19 +30,35 @@ export function windowFor({ mode = 'text', en=false, summary=false, selector, re
     if (r.lines) return limit <= r.capacity && (r.start + r.lines.length >= r.total || pos === 0);
     return r.start + r.text.length >= r.total || pos + (max || 4500) <= r.text.length;
   }
+  // without max: the whole table when it fits in TABLE_CHARS, otherwise its first TABLE_MIN rows; pages after the first are full
+  const fit = (rows, whole) => {
+    if (max || !table) return rows;
+    if (!offset && (!whole || rows.reduce((n, l) => n + l.length + 1, 0) > TABLE_CHARS)) return rows.slice(0, TABLE_MIN);
+    return rows.slice(0, fitNext(rows));
+  };
+  // how many rows a page after the first returns
+  const fitNext = (rows) => {
+    let used = 0, n = 0;
+    while (n < rows.length && n < limit && (n < TABLE_MIN || used + rows[n].length <= TABLE_CHARS)) used += rows[n++].length + 1;
+    return n;
+  };
   function format(r) {
+    const asText = table && looksRange(filter) ? (en ? '\n[read as text: filter has no ranges; compare in js]' : '\n[letto come testo: il filtro non ha intervalli; confronta in js]') : '';
+    // 0.7.0: the rows are the ones the page shows now. When it says that there are others, the total alone would look complete
+    const p = r.partial, quote = (l) => l.map((x) => JSON.stringify(x.replace(/[\[\]\p{C}]/gu, '').slice(0, 60))).join(', ');
+    const partial = !p ? '' : '\n[' + (en ? 'only the rows shown now; the page also has: ' : 'solo le righe mostrate ora; la pagina ha anche: ') + [p.counts.length && (en ? 'text ' : 'testo ') + quote(p.counts), p.names.length && (en ? 'control ' : 'comando ') + quote(p.names) + (en ? ' (not pressed)' : ' (non premuto)')].filter(Boolean).join(' · ') + ']';
     if (summary) {
       const rows = r.ends || r.rows;
       const tableLabel = ref || (selector && !/^@\d+$/.test(selector)) ? 'Table' : '@'+r.selected;
       const out = [((r.note || '')+tableLabel+' data rows='+r.total).trim()];
       if (r.header) out.push('Header\t'+r.header);
       if (r.total) out.push('First\t'+rows[0], 'Last\t'+rows.at(-1));
-      return out.join('\n');
+      return out.join('\n') + partial;
     }
     if (r.across) {
       const out = ['Exact matches: '+r.total+' (column '+(column || 1)+')'];
       if (r.missing.length) out.push('Missing: '+r.missing.join(' | '));
-      const rows = r.rows.slice(offset-r.start,offset-r.start+limit);
+      const rows = fit(r.rows.slice(offset-r.start,offset-r.start+limit), offset-r.start+limit>=r.total);
       let last;
       for (const hit of rows) {
         if (last!==hit.index) out.push('@'+hit.index+(hit.header?' '+hit.header:''));
@@ -61,8 +83,8 @@ export function windowFor({ mode = 'text', en=false, summary=false, selector, re
     const pos = offset - r.start;
     if (r.rows) {
       const info = (r.note || '') + (r.info ? r.info + '\n' : '');
-      if (alts.length && !r.total) return en ? info+'No matching rows out of '+r.original : info + `nessuna riga della tabella (${r.original}) contiene "${filter}"`;
-      const rows = r.rows.slice(pos, pos + limit);
+      if (alts.length && !r.total) return (en ? info+'No matching rows out of '+r.original : info + `nessuna riga della tabella (${r.original}) contiene "${filter}"`) + asText + partial;
+      const rows = fit(r.rows.slice(pos, pos + limit), pos + limit >= r.rows.length && r.start + r.rows.length >= r.total);
       const n = rows.length;
       const title = en ? (alts.length ? 'Matches '+n+'/'+r.total+' (rows: '+r.original+')' :
         'Rows '+(n ? (offset+1)+'-'+(offset+n) : 0)+'/'+r.total) : alts.length
@@ -71,7 +93,16 @@ export function windowFor({ mode = 'text', en=false, summary=false, selector, re
       if (r.indexOnly && en) return 'Tables: '+r.total+' · selector:"@N"\n'+rows.join('\n')+more(offset+n,r.total);
       if (r.indexOnly) return `tabelle: ${r.total} · scegli con selector:"@N"\n` + rows.join('\n') + more(offset + n, r.total);
       if (r.header) rows.unshift(r.header);
-      return info + title + '\n' + rows.join('\n') + more(offset + n, r.total);
+      // 0.7.0: what the next call returns: pages asked together by steps of 40 brought the same rows more than once
+      const next = more(offset + n, r.total);
+      let said = '';
+      if (next && en && !max) {
+        const rest = r.rows.slice(pos + n), k = fitNext(rest);
+        // known only when the rows at hand reach the end of that page
+        said = k < rest.length || k === limit || r.start + r.rows.length >= r.total ? ' (one call returns rows ' + (offset + n + 1) + '-' + (offset + n + k) + ')' : ' (one call returns up to ' + limit + ' rows)';
+      }
+      const pick = en && !max && !alts.length && r.total >= 40 && !offset ? '\n[if the request wants only some rows, select them with filter:"a|b" or in js: table("table").filter(...), not by eye]' : '';
+      return info + title + '\n' + rows.join('\n') + partial + pick + next + said;
     }
     if (r.lines) {
       if (!r.total && en) return (r.hint || '')+' No matching lines';

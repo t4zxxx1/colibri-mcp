@@ -18,7 +18,7 @@ jobs:
         with:
           node-version: 22
       - run: npm ci
-      - run: npm test
+      - run: node test/ci.mjs
       - run: npm run build
       - name: Pubblica la release con il file .mcpb
         env:

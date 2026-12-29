@@ -854,6 +854,7 @@ export class Session {
         await q.close().catch(() => {});
       }
       p = await within(this.ctx.newPage(), 10000, 'il browser non risponde');
+      this.behind = true;
       this.internal.add(p);
       this.owned.add(p);
       this.inUse.add(p);
@@ -867,6 +868,14 @@ export class Session {
       this.bgDone();
       throw e;
     }
+  }
+
+  // Without a window, a tab opened after the page in use leaves it behind, and on Linux Chrome then draws it once a second: every
+  // click and every scroll would wait for that. With a window nothing is moved: it would come up over what the user is doing.
+  async toFront() {
+    if (!this.behind || this.cfg.mode !== 'launch' || !this.cfg.headless || !this.page || this.page.isClosed()) return;
+    this.behind = false;
+    await within(this.page.bringToFront(), 1000).catch(() => {});
   }
 
   // The browser owns HTTP freshness. Keep at most one *empty* renderer, only
@@ -2008,7 +2017,7 @@ export class Session {
     };
   }
 
-  /** Popup promozionali che coprono la pagina appena aperta: chiusi con il loro pulsante (CB_CLOSE_POPUPS). */
+  /** Popup promozionali che coprono la pagina appena aperta: nascosti, senza premere il loro pulsante (CB_CLOSE_POPUPS). */
   async dismissPopup(page) {
     if (!this.cfg.closePopups) return '';
     const closed = [];
@@ -2018,7 +2027,7 @@ export class Session {
       closed.push(r);
       await this.settle(page, 1500, 150);
     }
-    return closed.length ? `chiuso popup ${closed.map((x) => '"' + x + '"').join(', ')}` : '';
+    return closed.length ? `${this.cfg.readEnglish ? 'hidden' : 'nascosto'} popup ${closed.map((x) => '"' + x + '"').join(', ')}` : '';
   }
 
   // ---------- modelli URL per sito: i filtri impostati a mano diventano un URL riusabile ----------
@@ -2745,6 +2754,7 @@ export class Session {
     if (steps.length && steps.every((s) => s && s.tab === 'list' && Object.keys(s).length === 1)) return `ok ${steps.length}/${steps.length} · ${await this.tabList()}`;
     this.plan = null;
     let page = await this.ensure();
+    await this.toFront();
     // 0.5.33: steps on a tab with no page answered "ok" (an empty tab scrolled, height 800 px): say that no page is open,
     // unless the first step opens one
     const firstAct = steps.length && steps[0] ? ACTIONS.find((a) => steps[0][a] !== undefined) || '' : '';
@@ -3035,8 +3045,30 @@ export class Session {
       }
       if (frameFresh.length) body += '\n' + frameFresh.map((t) => '» ' + t).join('\n');
     }
+    // 0.7.0: buttons that were not there before the steps (same document), for a script that replaces the view: names only, as the
+    // page writes them, without brackets and control characters. Not the ones that need the user's approval, nor one that only
+    // changed its name; the ones of the single entries ("Details R3", "Details R4", "Details R5") come last
+    if (this.last && this.last.page === page && !after.modal && startDoc && (await page.mainFrame().evaluate(() => window.__cbDoc).catch(() => null)) === startDoc) {
+      const prev = this.last.prev;
+      const count = new Map();
+      const word = new Map();
+      const ends = (x) => { const w = x.split(/\s+/); return w.length > 1 ? ['<' + w[0], '>' + w[w.length - 1]] : []; };
+      const btns = after.items.filter((i) => i.role === 'btn' && i.name);
+      for (const i of btns) count.set(i.name, (count.get(i.name) || 0) + 1);
+      for (const x of count.keys()) for (const w of ends(x)) word.set(w, (word.get(w) || 0) + 1);
+      const each = (x) => ends(x).some((w) => word.get(w) > 2);
+      const names = [...new Set(btns.filter((i) => !i.s && count.get(i.name) < 3 && !prev.keys.has(i.id) && !prev.btns.has(i.name) && !after.regions[i.reg]?.low).map((i) => i.name))];
+      outcome.newButtons = [...names.filter((x) => !each(x)), ...names.filter(each)].map((x) => x.replace(/[\[\]\p{C}]/gu, '').trim()).filter(Boolean);
+    }
+    // with view:"none" nothing else would tell that the page now offers, say, "Show all"
+    if (view === 'none' && !stop && !outcome.script && outcome.newButtons?.length) head.push(this.newButtonsNote(outcome.newButtons));
     this.remember(after);
     return head.join('\n') + (body ? '\n---\n' + body : '');
+  }
+
+  newButtonsNote(list) {
+    const names = list.slice(0, 3).map((x) => JSON.stringify(x.slice(0, 40))).join(', ') + (list.length > 3 ? ` +${list.length - 3}` : '');
+    return this.cfg.readEnglish ? `[appeared after the steps, not pressed: ${names}]` : `[comparsi dopo i passi, non premuti: ${names}]`;
   }
 
   /** Campi della pagina con i valori attuali (read fields senza query, describe senza target). */
